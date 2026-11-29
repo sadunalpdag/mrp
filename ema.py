@@ -8023,6 +8023,7 @@ def _crash_ws_track_trade(symbol, price, observed_at, trade_id, force_gap=False)
 
 
 _CRASH_WS_CACHE = CrashBounceWebSocketCache()
+_LLM_AUTO_PAPER_UNIVERSE = (0.0, ())  # immutable, latest actual Crash top 25
 _CRASH_DAY_TRADER_WS_FEED = None  # Separate WS-only research feed, never orders.
 _crash_seed_retry = {}
 _crash_seed_attempts = []
@@ -8234,6 +8235,8 @@ def run_crash_bounce_alerts(state, market, now=None, tickers=None, candles_get=N
             ranked.append((change, ticker["symbol"], ticker))
     ranked.sort(key=lambda item: (item[0], item[1]))
     top = ranked[:CRASH_BOUNCE_TOP_LOSERS]
+    global _LLM_AUTO_PAPER_UNIVERSE
+    _LLM_AUTO_PAPER_UNIVERSE = (now, tuple(sym for _, sym, _ in top))
     # Keep entry candidates <24h and unresolved virtual OPEN trades through TP/timeout
     # and after they leave the top 25 / recover above the -12% threshold.
     from crash_policy import is_active_candidate
@@ -8751,6 +8754,16 @@ def _crash_bounce_worker():
     threading.Thread(target=_crash_trade_consumer,
                      name="crash-trade-consumer",daemon=True).start()
     _CRASH_WS_CACHE.start()
+    # Independent paper-only LLM-Auto-Trader adaptation, same ticker/candles.
+    if os.getenv("LLM_AUTO_PAPER_ENABLED", "1") == "1":
+        try:
+            from llm_auto_paper import PaperAgent
+            PaperAgent(DATA_DIR, lambda: _LLM_AUTO_PAPER_UNIVERSE,
+                       _CRASH_WS_CACHE.snapshot, _CRASH_WS_CACHE.candles,
+                       _crash_telegram_receipt, log).start()
+            log("[LLM AUTO PAPER] ACTIVE | same top 25 | Gemini | NO REAL ORDERS")
+        except Exception as error:
+            log("[LLM AUTO PAPER START ERR] " + type(error).__name__)
     sheets_publisher = None
     try:
         from crash_sheets_dashboard import DashboardPublisher
