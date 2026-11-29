@@ -65,6 +65,24 @@ class PaperTests(unittest.TestCase):
         self.assertEqual(candles_for(bars[:-10],self.now),[])
         self.assertEqual(candles_for(bars[-20:],self.now),[])
         self.assertEqual(prices([{"symbol":"A","lastPrice":1,"closeTime":(self.now-121)*1000}],self.now),{})
+    def test_external_signals_are_archived_but_outside_coin_cannot_trade(self):
+        from llm_auto_context import MarketContext
+        context=MarketContext(lambda:(self.now,self.syms),lambda x:None)
+        context.news={"status":"OK","at":self.now,"sources":[{"url":"https://example.com"}]}
+        context.boards["patterns"]={"status":"OK","at":self.now,"signals":[
+            {"symbol":"OUTUSDT","signal":"BULL_TRAP","computed_at":self.now}]}
+        self.agent.context=context
+        self.price["OUTUSDT"]=100
+        self.actions=[self.action("OUTUSDT","SHORT"),self.action(self.syms[0],"LONG")]
+        self.agent.step()
+        self.assertEqual(set(self.agent.state["open"]),{self.syms[0]})
+        self.assertEqual(self.calls[0]["external_context"]["coinbeacon"]["outside_top25_observation_only"][0]["symbol"],"OUTUSDT")
+        import sqlite3,json
+        with sqlite3.connect(self.agent.archive.path) as db:
+            events=[json.loads(r[0]) for r in db.execute("SELECT payload FROM events")]
+        dispatch=next(e for e in events if e["kind"]=="DISPATCH")
+        self.assertEqual(dispatch["input"]["external_context"]["news"]["status"],"OK")
+
     def test_model_error_no_order_no_repeat(self):
         def fail(p):
             raise RuntimeError("fail")

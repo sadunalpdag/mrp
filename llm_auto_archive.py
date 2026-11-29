@@ -12,7 +12,8 @@ PARIS = ZoneInfo("Europe/Paris")
 REVIEW_PROMPT = """Review this PAPER-ONLY trading day using the provided observed outcomes.
 Return JSON only: {"summary":"Turkish summary","winning_patterns":[],"losing_patterns":[],
 "data_limitations":[],"suggested_experiments":[]}. Distinguish hypotheses from evidence,
-note sample size and simulated fees/slippage, and never claim retraining, guarantee returns,
+note sample size, news/Bull Trap evidence in the decision reasons, and simulated fees/slippage.
+Do not infer causal impact from correlation, and never claim retraining, guarantee returns,
 or suggest executing live trades. Explain reasons behind wins/losses using the supplied evidence."""
 
 def day_of(at):
@@ -74,7 +75,12 @@ class DailyArchive:
         opens=[e["trade"] for e in events if e["kind"]=="OPEN"]
         closes=[e["trade"] for e in events if e["kind"]=="CLOSE"]
         decisions=[e for e in events if e["kind"]=="DECISION"]
-        summary={"opens":len(opens),"closes":len(closes),"wins":sum(t["pnl"]>0 for t in closes),
+        dispatches=[e for e in events if e["kind"]=="DISPATCH"]
+        external=[(e.get("input") or {}).get("external_context",{}) for e in dispatches]
+        summary={"grounded_news_cycles":sum(x.get("news",{}).get("status")=="OK" for x in external),
+                 "cycles_with_confirmed_bull_traps":sum(any(r.get("signal")=="BULL_TRAP"
+                     for r in x.get("coinbeacon",{}).get("matching_signals",[])) for x in external),
+                 "opens":len(opens),"closes":len(closes),"wins":sum(t["pnl"]>0 for t in closes),
                  "realized_pnl_usdt":sum(t["pnl"] for t in closes),"cycles":len(decisions),
                  "gemini_successes":sum(e.get("status")=="OK" for e in decisions)}
         if reviewed[0]==count and reviewed[1]:
