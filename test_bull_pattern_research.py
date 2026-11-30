@@ -47,7 +47,7 @@ class PatternTests(unittest.TestCase):
         for status in ("near", "forming"):
             obj={"entry":None,"entry_ms":None,"target":None,
                  "payload":{"entry_model":"SIGNAL_MARKET_V2",
-                            "initial_status":status}}
+                            "initial_status":status,"first_ms":1_000_123}}
             with patch.object(bp,"_paper_market_price",return_value=100) as quote:
                 self.assertTrue(bp._paper_open(obj,"BTCUSDT",status,1_000_123))
                 quote.assert_called_once_with("BTCUSDT")
@@ -63,7 +63,7 @@ class PatternTests(unittest.TestCase):
             ("near","near",None),
         ):
             obj={"entry":None,"entry_ms":None,"target":None,
-                 "payload":{"entry_model":model,"initial_status":initial}}
+                 "payload":{"entry_model":model,"initial_status":initial,"first_ms":1_000_123}}
             with patch.object(bp,"_paper_market_price",return_value=100) as quote:
                 self.assertFalse(bp._paper_open(obj,"BTCUSDT",current,1_000_123))
                 quote.assert_not_called()
