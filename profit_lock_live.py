@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from fixed_profit_target import initial_state, observe, closing_verified, roll_after_midnight
@@ -73,7 +73,7 @@ class LiveProfitLock:
         cfg = self.cycle_settings()
         st = self.state or {}
         return {"enabled": cfg["enabled"], "pct": cfg["pct"],
-                "target": str(st.get("target") or cfg["pending_target"] or cfg["initial_target"]),
+                "target": str(cfg["pending_target"] or st.get("target") or cfg["initial_target"]),
                 "phase": st.get("phase", "BASLATILMADI"),
                 "completed_cycles": int(st.get("completed_cycles") or 0),
                 "last_completed_target": st.get("last_completed_target"),
@@ -144,7 +144,7 @@ class LiveProfitLock:
             completed = 0
         if cfg["pending_target"] is not None:
             next_target = D(str(cfg["pending_target"]))
-        next_target = next_target.quantize(D("0.01"))
+        next_target = next_target.quantize(D("0.01"), rounding=ROUND_HALF_UP)
         if not next_target.is_finite() or next_target <= 0:
             raise ValueError("INVALID_RECURRING_NEXT_TARGET")
         armed = initial_state(equity, pct, instant)
@@ -180,7 +180,7 @@ class LiveProfitLock:
         pct = D(cfg["pct"])
         if not (target.is_finite() and target > 0 and D("0.5") <= pct <= D("20")):
             raise ValueError("INVALID_RECURRING_PROFIT_SETTINGS")
-        st.update(target=str(target.quantize(D("0.01"))), pct=str(pct),
+        st.update(target=str(target.quantize(D("0.01"), rounding=ROUND_HALF_UP)), pct=str(pct),
                   cycle_mode=True, completed_cycles=0,
                   cycle_started_day=instant.astimezone(PARIS).date().isoformat())
         self.ex.state.setdefault("profit_cycle_settings", {}).pop("pending_target", None)
