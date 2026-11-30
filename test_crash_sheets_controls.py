@@ -47,26 +47,37 @@ class FakeExecutor:
 
 
 class PanelTests(unittest.TestCase):
-    def test_visible_today_target_remaining_and_next_day_7_percent(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-                "DATA_DIR": directory, "DAILY_PROFIT_PAPER_ENABLED": "1"}):
-            root = Path(directory)
-            (root / "daily_profit_lock_paper_settings.json").write_text(
-                json.dumps({"enabled": True, "target_pct": "7"}), encoding="utf8")
-            (root / "daily_profit_lock_paper.json").write_text(json.dumps({
-                "mode": "PAPER_ONLY", "all_time_peak": "1000",
-                "last_equity": "1015", "target": "1050",
-                "sampled_at": "2026-11-12T20:00:00+00:00",
-            }), encoding="utf8")
-            values = {row[0]: row[1] for row in ctrl.paper_target_rows()}
-            self.assertEqual(values["Bugunun sabit hedefi"], "1,050.00 USDT")
-            self.assertEqual(values["Hedefe kalan"], "35.00 USDT")
-            self.assertEqual(values["Yarinin tahmini hedefi"], "1,070.00 USDT")
-            self.assertEqual(values["Guncel ozsermaye"], "1,015.00 USDT")
-            self.assertEqual(values["Bir sonraki gun hedef orani"], "%7")
+    def test_live_target_panel_never_reads_obsolete_paper_1193(self):
+        executor = FakeExecutor()
+        executor.profit_lock = Mock()
+        executor.profit_lock.cycle_status.return_value = {
+            "enabled": True, "target": "1196.85", "pct": "1",
+            "phase": "WAIT_TARGET", "completed_cycles": 1,
+            "last_completed_target": "1185"}
+        values = {row[0]: row[1] for row in ctrl.paper_target_rows(executor)}
+        self.assertEqual(values["Takip edilen hedef"], "1196.85 USDT")
+        self.assertEqual(values["Tamamlanan dongu"], 1)
+        self.assertEqual(values["Bir sonraki hedef artis orani"], "%1")
+
+    def test_live_target_change_requires_explicit_risk_approval(self):
+        executor = FakeExecutor()
+        executor.profit_lock = Mock()
+        executor.profit_lock.cycle_status.return_value = {
+            "enabled": True, "target": "1200", "pct": "1",
+            "phase": "WAIT_TARGET", "completed_cycles": 0}
+        with self.assertRaisesRegex(ValueError, "RISK ONAY"):
+            ctrl._apply("PROFIT_TARGET", "1200", "UYGULA", executor)
+        self.assertTrue(ctrl._apply("PROFIT_TARGET", "1200", "RISK ONAY", executor)[0])
+        self.assertEqual(executor.calls[-1], "profit_target:1200")
+
+    def test_live_percent_change_has_approval_and_persisted_readback(self):
+        executor = FakeExecutor()
+        executor.profit_lock = Mock()
+        executor.profit_lock.cycle_status.return_value = {
+            "enabled": True, "target": "1185", "pct": "1.5",
+            "phase": "WAIT_TARGET", "completed_cycles": 0}
+        self.assertTrue(ctrl._apply("PROFIT_PCT", "1,5", "UYGULA", executor)[0])
+        self.assertEqual(executor.calls[-1], "profit_pct:1.5")
 
     def test_first_paris_day_has_no_fabricated_fixed_target(self):
         import json
