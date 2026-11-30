@@ -24,6 +24,12 @@ ROWS = [
     ("REAL_PROFIT", "Gunluk karla GERCEK kapanis", "GELISTIRILMEDI: Yalniz sanal fotoğraf; GERCEK TP YOK.", False),
     ("AUTO_SIZE", "Sermayeye gore gunluk pozisyon tutari",
      "Render uzerinden yonetilir; Paris gece yarisi dunun kapanis sermayesi / 3. Yalniz yeni alis.", False),
+    ("PROFIT_TARGET", "CANLI sabit kar hedefi (USDT)",
+     "100-10000000 USDT. Yalniz WAIT_TARGET iken; onay: RISK ONAY.", True),
+    ("PROFIT_PCT", "CANLI sonraki hedef artis (%)",
+     "0,5-20. Yalniz tamamlanan LIMIT kapanistan sonra bir sonraki hedefte; onay: UYGULA.", True),
+    ("PROFIT_PHASE", "CANLI kar dongusu durumu",
+     "Sadece bilgi: bekleme / kapanis / onaylanan dongu sayisi.", False),
 ]
 COUNT = len(ROWS) + 1
 KINDS = {"DAILY": ("limit", "max_daily", 50),
@@ -33,80 +39,26 @@ KINDS = {"DAILY": ("limit", "max_daily", 50),
          "PENDING": ("pending_limit", "max_pending_entries", 50)}
 
 
-def paper_target_rows():
-    """Read-only high-water metrics; never query Binance or issue orders.
+def paper_target_rows(executor=None):
+    """Read-only LIVE cycle metrics; do not show obsolete paper target 1193.
 
-    Put this below the D:I controls instead of adding editable control rows,
-    so pending F/I confirmations survive deploys and continue working.
+    No Binance calls. The target and status are sourced exclusively from
+    persisted real profit-lock state and never update orders.
     """
-    import json
-    from datetime import datetime
-    from pathlib import Path
-    from zoneinfo import ZoneInfo
-    paris = ZoneInfo("Europe/Paris")
-    # Consume already persisted observer snapshots. No importing the
-    # observer's optional requests dependency, no exchange calls.
-    base = Path(os.getenv("DATA_DIR", "/data"))
-    default_pct = os.getenv("DAILY_PROFIT_PAPER_TARGET_PCT", "5")
-    settings = {"enabled": True, "target_pct": default_pct}
-    settings_path = base / "daily_profit_lock_paper_settings.json"
-    state_path = base / "daily_profit_lock_paper.json"
-    if settings_path.exists():
-        with settings_path.open(encoding="utf8") as file:
-            settings = json.load(file)
-    state = None
-    if state_path.exists():
-        with state_path.open(encoding="utf8") as file:
-            state = json.load(file)
-        if state.get("mode") != "PAPER_ONLY":
-            raise ValueError("PAPER_MODE_INVALID")
-    def money(x):
-        value = Decimal(str(x))
-        if not value.is_finite():
-            raise ValueError("INVALID_PAPER_MONEY")
-        return value
-    def fmt(value):
-        if value is None or value == "":
-            return "—"
-        return f"{money(value):,.2f} USDT"
-    rows = [
-        ["SANAL KAR GOZLEMI", "DEGER", "ACIKLAMA"],
-        ["Bir sonraki gun hedef orani", "%" + str(settings["target_pct"]),
-         "Saat 00:00 Paris'te yeni hedef hesaplanir"],
-        ["Sanal izleme", "AÇIK" if settings["enabled"] else "KAPALI",
-         "Gercek emir veya TP degistirmez"],
+    header = [["CANLI SABIT KAR DONGUSU", "DEGER", "ACIKLAMA"]]
+    if executor is None or not hasattr(executor, "profit_lock"):
+        return header + [["Durum", "MODUL YOK", "Gercek islem izleyicisi bekleniyor"]]
+    s = executor.profit_lock.cycle_status()
+    return header + [
+        ["Mod", "TEKRARLI" if s["enabled"] else "KAPALI", "Canli tekrarli hedef izleyici"],
+        ["Takip edilen hedef", str(s["target"]) + " USDT", "Binance Futures duzeltilmis ozsermaye"],
+        ["Son tamamlanan hedef", (
+            str(s["last_completed_target"]) + " USDT"
+            if s["last_completed_target"] else "—"), "Yalniz Binance kapanis dogrulaninca"],
+        ["Tamamlanan dongu", s["completed_cycles"], "Bot yeniden baslatilinca korunur"],
+        ["Dongu asamasi", s["phase"], "WAIT_TARGET / CLOSING / WATCH_EXITS"],
+        ["Bir sonraki hedef artis orani", "%" + s["pct"], "Tamamlanan her donguden sonra"],
     ]
-    if not state:
-        return rows + [
-            ["Kaydedilen zirve", "VERI BEKLENIYOR", "Hesap ilk kez okunuyor"],
-            ["Guncel ozsermaye", "VERI BEKLENIYOR", "Cuzdan + gerceklesmemis kar/zarar"],
-            ["Bugunun sabit hedefi", "VERI BEKLENIYOR", "Ilk Paris gece yarisindan sonra hazir"],
-            ["Hedefe kalan", "VERI BEKLENIYOR", "Bugunun hedefi henuz bilinmiyor"],
-            ["Yarinin tahmini hedefi", "VERI BEKLENIYOR", "Zirve x ayarli hedef orani"],
-            ["Son Binance olcumu", "—", "Europe/Paris"],
-        ]
-    peak = money(state.get("all_time_peak")) if state.get("all_time_peak") else None
-    current = money(state.get("last_equity")) if state.get("last_equity") else None
-    target = money(state.get("target")) if state.get("target") else None
-    planned = peak * (1 + money(settings["target_pct"]) / 100) if peak is not None else None
-    remaining = max(money("0"), target - current) if target is not None and current is not None else None
-    sample = state.get("sampled_at")
-    try:
-        measured = datetime.fromisoformat(sample).astimezone(paris).strftime("%d.%m.%Y %H:%M")
-    except (TypeError, ValueError, AttributeError):
-        measured = "BILINMIYOR"
-    rows += [
-        ["Kaydedilen zirve", fmt(peak), "Gorulmus en yuksek hesap ozsermayesi"],
-        ["Guncel ozsermaye", fmt(current), "Son okuma; canli fiyat degil"],
-        ["Bugunun sabit hedefi", fmt(target) if target is not None else "ILK 00:00 BEKLENIYOR",
-         "Paris takvim gunu basinda sabitlenir; sanal"],
-        ["Hedefe kalan", fmt(remaining) if target is not None else "—",
-         "Bugunun hedefine gore, son olcumden"],
-        ["Yarinin tahmini hedefi", fmt(planned),
-         "Guncel zirve x (1 + ayarlanmis hedef %); degisebilir"],
-        ["Son Binance olcumu", measured, "Fransa saati"],
-    ]
-    return rows
 
 
 def _mode(raw):
@@ -136,12 +88,20 @@ def _values(executor):
     result = {
         "PAPER": "AÇIK" if settings["enabled"] and os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1" else "KAPALI",
         "TARGET": str(settings["target_pct"]),
-        "LEVERAGE": "10x", "REAL_PROFIT": "SANAL / GERCEK EMIR YOK",
+        "LEVERAGE": "10x", "REAL_PROFIT": "CANLI LIMIT KAPANIS",
     }
     if executor is None:
         result.update({key: "MODUL YOK" for key in
-                       ("LIVE", "DAILY", "AMOUNT", "SYMBOLS", "OPEN", "PENDING", "COUNTER", "MANUAL_TP", "AUTO_SIZE")})
+                       ("LIVE", "DAILY", "AMOUNT", "SYMBOLS", "OPEN", "PENDING", "COUNTER", "MANUAL_TP", "AUTO_SIZE", "PROFIT_TARGET", "PROFIT_PCT", "PROFIT_PHASE")})
     else:
+        if hasattr(executor, "profit_lock"):
+            cycle = executor.profit_lock.cycle_status()
+            result.update({
+                "PROFIT_TARGET": str(cycle["target"]),
+                "PROFIT_PCT": str(cycle["pct"]),
+                "PROFIT_PHASE": str(cycle["phase"]) + " | bitti=" +
+                                str(cycle["completed_cycles"]),
+            })
         result.update({
             "AUTO_SIZE": "AÇIK" if executor._auto_sizing_on() else "KAPALI",
             "LIVE": "AÇIK" if executor.enabled.is_set() else "KAPALI",
@@ -161,6 +121,23 @@ def _apply(key, raw, approval, executor):
     text = str(approval).strip().upper()
     if key in ("AMOUNT", "AUTO_SIZE"):
         raise ValueError("Bu ayar sadece okunur; Render sermaye / 3 kuralini yonetir")
+    if key in ("PROFIT_TARGET", "PROFIT_PCT"):
+        if executor is None or not hasattr(executor, "profit_lock"):
+            raise ValueError("Canli sabit kar modulu bulunamadi")
+        if text != ("RISK ONAY" if key == "PROFIT_TARGET" else "UYGULA"):
+            raise ValueError("I sutununa " + (
+                "RISK ONAY" if key == "PROFIT_TARGET" else "UYGULA") + " yazin")
+        value = _decimal(raw, 100, 10000000) if key == "PROFIT_TARGET" else _decimal(raw, "0.5", 20)
+        action = ("profit_target:" if key == "PROFIT_TARGET" else "profit_pct:") + str(value)
+        response = executor.request_control(action)
+        if not str(response).startswith("✅"):
+            return False, "⚠️ " + str(response)[:90]
+        snapshot = executor.profit_lock.cycle_status()
+        field = "target" if key == "PROFIT_TARGET" else "pct"
+        if Decimal(str(snapshot[field])) != value:
+            return False, "⚠️ Degisiklik henuz dogrulanamadi"
+        return True, "✅ " + str(value) + (
+            " USDT hedef kaydedildi" if key == "PROFIT_TARGET" else "% sonraki hedefe uygulanacak")
     if key in ("LIVE", "PAPER"):
         on = _mode(raw)
         expected = ("CANLI ONAY" if on else "UYGULA") if key == "LIVE" else "UYGULA"
@@ -286,9 +263,8 @@ def sync_panel(sheet, tab, executor, logger=None):
             if success:
                 data.append({"range": prefix + f"F{row}", "values": [[""]]})
     # Separate read-only target amounts beneath controls; never overwrite F/I.
-    target_rows = paper_target_rows()
-    # Keep the previously deployed read-only targets starting at row 17;
-    # adding the automatic sizing control occupies previously blank row 16.
+    target_rows = paper_target_rows(executor)
+    # Read-only live-cycle values begin just below editable D:I settings.
     start = COUNT + 1
     data.extend([
         {"range": prefix + f"D{start}:E{start + len(target_rows) - 1}",
