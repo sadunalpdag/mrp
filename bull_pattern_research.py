@@ -276,6 +276,10 @@ def step():
                     if not ident:
                         continue
                     found=db.execute("SELECT * FROM patterns WHERE id=?",(ident,)).fetchone()
+                    # Ignore newly discovered BROKEN/RETEST/FAILED/unknown:
+                    # they neither open paper orders nor consume scan capacity.
+                    if not found and status not in ("near", "forming"):
+                        continue
                     if not found and fresh>=MAX_NEW_PER_SCAN:
                         continue
                     latest={"at_ms":now,"status":status,"position":position,
