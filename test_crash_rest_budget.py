@@ -16,6 +16,30 @@ class SharedIpBudgetTests(unittest.TestCase):
     def _advance(self,delta):
         self.now[0]+=delta
 
+    def test_hourly_telemetry_distinguishes_local_deferral_and_exchange_error(self):
+        self.b.reserve("research", 2)
+        self.b.observe({"X-MBX-USED-WEIGHT-1M":"600"}, 200)
+        with self.assertRaises(RateDeferred):
+            self.b.reserve("research", 2)
+        self.now[0] = 120
+        self.b.reserve("account", 5)
+        self.b.observe({"X-MBX-USED-WEIGHT-1M":"800"}, 429)
+        with self.assertRaises(RateDeferred):
+            self.b.reserve("protect", 1)
+        stats = self.b.hourly_stats()
+        self.assertEqual(stats["admitted"], 2)
+        self.assertEqual(stats["estimated"], 7)
+        self.assertEqual(stats["deferred"], 2)
+        self.assertEqual(stats["server_peak"], 800)
+        self.assertEqual(stats["http_429"], 1)
+        self.assertEqual(stats["http_418"], 0)
+        self.assertGreater(stats["blocked_seconds"], 0)
+        self.now[0] += 3661
+        stats = self.b.hourly_stats()
+        self.assertEqual(stats["admitted"], 0)
+        self.assertIsNone(stats["server_peak"])
+        self.assertEqual(stats["http_429"], 0)
+
     def test_estimated_weights_and_priority(self):
         self.assertEqual(estimated_weight('/fapi/v1/order', method='POST'),0)
         self.assertEqual(estimated_weight('/fapi/v1/order', {'symbol':'BTCUSDT'}, method='GET'),1)

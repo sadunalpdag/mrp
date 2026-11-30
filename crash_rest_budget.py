@@ -8,6 +8,7 @@ the same egress IP cannot be controlled, so limits cannot be guaranteed.
 import math
 import threading
 import time
+from collections import deque
 
 # Well below the usual 2400/minute; absolute ceilings for ALL local calls.
 # Leave generous headroom for other clients on a shared Render egress IP.
@@ -92,10 +93,25 @@ class IpBudget:
         self.endpoint_weights = {}
         self.endpoint_deferred = {}
         self.last_server_peak = 0.0
+        # Bounded minute-level telemetry; never reserves or sends an API request.
+        self.hour_minutes = deque(maxlen=61)
+        self.header_seen = False
+        self.exchange_limits = {418: 0, 429: 0}
+        self.cooldown_deferred = 0
+        self.started_at = self.clock()
+
+    def _minute_sample(self):
+        return dict(minute=self.minute, admitted=sum(self.endpoint_counts.values()),
+                    estimated=sum(self.endpoint_weights.values()),
+                    deferred=sum(self.endpoint_deferred.values()) + self.cooldown_deferred,
+                    server_peak=int(self.last_server_peak) if self.header_seen else None,
+                    http_418=self.exchange_limits[418], http_429=self.exchange_limits[429])
 
     def _roll(self, now):
         minute = int(now // 60)
         if minute != self.minute:
+            if self.minute is not None:
+                self.hour_minutes.append(self._minute_sample())
             if self.minute is not None and (self.endpoint_counts or self.endpoint_deferred):
                 items = sorted(self.endpoint_counts, key=lambda k: self.endpoint_weights[k], reverse=True)
                 top = ",".join(f"{k}:{self.endpoint_counts[k]}calls/{self.endpoint_weights[k]}w" for k in items[:12])
@@ -105,6 +121,9 @@ class IpBudget:
             self.endpoint_weights = {}
             self.endpoint_deferred = {}
             self.last_server_peak = 0.0
+            self.header_seen = False
+            self.exchange_limits = {418: 0, 429: 0}
+            self.cooldown_deferred = 0
             self.minute = minute
             self.estimated_used = 0.0
             self.server_used = 0.0
@@ -127,6 +146,7 @@ class IpBudget:
                 now = self.clock()
                 self._roll(now)
                 if now < self.blocked_until:
+                    self.cooldown_deferred += 1
                     wait = self.blocked_until - now
                     self._notice(kind, "EXCHANGE_COOLDOWN", wait, now)
                     raise RateDeferred(kind, wait, "EXCHANGE_COOLDOWN")
@@ -140,6 +160,8 @@ class IpBudget:
                 # Once external/server IP usage is high, stop background
                 # research for the rest of the minute, keeping TP capacity.
                 if kind in ("paper", "research") and self.server_used >= ceiling:
+                    key = kind + ":" + endpoint
+                    self.endpoint_deferred[key] = self.endpoint_deferred.get(key, 0) + 1
                     wait = (int(now // 60)+1)*60 + 5 - now
                     self._notice(kind, "RESEARCH_SERVER_WEIGHT", wait, now)
                     raise RateDeferred(kind, wait, "RESEARCH_SERVER_WEIGHT")
@@ -163,11 +185,13 @@ class IpBudget:
             try:
                 used = float((headers or {}).get("X-MBX-USED-WEIGHT-1M", 0))
                 if math.isfinite(used) and used >= 0:
+                    self.header_seen |= "X-MBX-USED-WEIGHT-1M" in (headers or {})
                     self.server_used = max(self.server_used, used)
                     self.last_server_peak = max(self.last_server_peak, used)
             except (ValueError, TypeError):
                 pass
             if status_code in (418, 429):
+                self.exchange_limits[status_code] += 1
                 try:
                     delay = float(retry_after)
                     if not math.isfinite(delay) or delay < 0:
@@ -177,6 +201,23 @@ class IpBudget:
                 # Shared across research and live broker. Never bypass a real ban.
                 self.blocked_until = max(self.blocked_until, now + max(
                     900 if status_code == 418 else 120, delay) + 5)
+
+    def hourly_stats(self):
+        """Recent ~60 minutes of local admissions and observed Binance headers."""
+        with self.lock:
+            now = self.clock()
+            self._roll(now)
+            rows = [r for r in self.hour_minutes if r["minute"] >= self.minute-60]
+            rows.append(self._minute_sample())
+            peaks = [r["server_peak"] for r in rows if r["server_peak"] is not None]
+            return {**{key: sum(r[key] for r in rows)
+                       for key in ("admitted", "estimated", "deferred", "http_418", "http_429")},
+                    "server_peak": max(peaks) if peaks else None,
+                    "coverage_minutes": min(60, max(0, int((now-self.started_at)/60))),
+                    "blocked_seconds": max(0, int(self.blocked_until-now)),
+                    "research_ceiling": RESEARCH_CEILING,
+                    "account_ceiling": ACCOUNT_CEILING,
+                    "protect_ceiling": PROTECT_CEILING}
 
     def stats(self):
         with self.lock:

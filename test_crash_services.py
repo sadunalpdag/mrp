@@ -35,6 +35,48 @@ class HeartbeatTests(unittest.TestCase):
     def make(self):
         return Heartbeat(self.tmp.name, self.deliver, lambda:self.health, Mock(), lambda:self.now)
 
+    def test_hourly_load_schedule_is_independent_persisted_and_no_duplicates(self):
+        budget = dict(admitted=12, estimated=19, deferred=2, server_peak=160,
+                      http_429=0, http_418=0, blocked_seconds=0,
+                      research_ceiling=180, account_ceiling=1400, protect_ceiling=1750)
+        load = dict(top_losers=45, connected=True, kline_subscriptions=60,
+                    trade_subscriptions=15, reconnects=1, budget=budget)
+        callback = Mock(return_value=load)
+        def make():
+            return Heartbeat(self.tmp.name, self.deliver, lambda:self.health,
+                             Mock(), lambda:self.now, load_health=callback)
+        self.h = make()
+        self.now += 180
+        self.h.update(scan_completed_at=self.now, ranked_top=45, threshold_pass=7,
+                      candles_ok=7, candles_wait=0, candles_partial=0, candidates=1, scan_errors=0)
+        self.h.load_step()
+        self.deliver.assert_not_called()
+        callback.assert_not_called()
+        self.now += 3420
+        self.h.load_step()
+        self.deliver.assert_called_once()
+        message = self.deliver.call_args.args[0]
+        self.assertIn("Top 45", message)
+        self.assertIn("bütçe engeli: 2", message)
+        self.assertIn("Tamamlanan tarama: 1", message)
+        self.h = make()
+        self.h.load_step()
+        self.deliver.assert_called_once()
+        self.now += 3600
+        self.h.load_step()
+        self.assertEqual(self.deliver.call_count, 2)
+
+    def test_hourly_load_uncertain_receipt_does_not_retry_same_hour(self):
+        self.h = Heartbeat(self.tmp.name, self.deliver, lambda:self.health,
+                           Mock(), lambda:self.now, load_health=Mock())
+        self.h.load_message = Mock(return_value="load")
+        self.deliver.return_value = {"ok":False, "ambiguous":True}
+        self.now += 3600
+        self.h.load_step()
+        self.now += 300
+        self.h.load_step()
+        self.deliver.assert_called_once()
+
     def test_two_hour_interval_survives_restart(self):
         self.h.step(); self.deliver.assert_not_called()
         self.now += 180

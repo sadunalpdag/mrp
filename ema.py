@@ -6313,7 +6313,7 @@ def update_max_profit_tracking():
 CRASH_BOUNCE_STATE_FILE = os.path.join(DATA_DIR, "crash_bounce_state.json")
 CRASH_BOUNCE_SCAN_SECONDS = 180
 CRASH_DATA_FALLBACK_ENABLED = 1  # WS/cache -> REST -> Binance daily archive
-CRASH_BOUNCE_TOP_LOSERS = 30
+CRASH_BOUNCE_TOP_LOSERS = 45
 CRASH_BOUNCE_DROP_PCT = 12.0
 CRASH_BOUNCE_FILTER_VERSION = "five_day_entry_v2_only"
 CRASH_V2_SIGNAL_TTL_SECONDS = 280
@@ -7849,7 +7849,8 @@ class CrashBounceWebSocketCache:
         with self.lock:
             age = max(0., now-(self.last_ticker_at or self.opened_at)) if self.opened_at else None
             return {"connected":self.connected, "ticker_age_seconds":age,
-                    "ticker_count":len(self.tickers), "reconnects":self.reconnects}
+                    "ticker_count":len(self.tickers), "reconnects":self.reconnects,
+                    "kline_subscriptions":len(self.wanted), "trade_subscriptions":len(self.trade_wanted)}
 
     def watchdog_step(self):
         now = time.time()
@@ -8253,6 +8254,7 @@ def run_crash_bounce_alerts(state, market, now=None, tickers=None, candles_get=N
     _LLM_AUTO_PAPER_UNIVERSE = (now, tuple(sym for _, sym, _ in top[:25]))
     scan_metrics["top_losers"] = CRASH_BOUNCE_TOP_LOSERS
     scan_metrics["ranked_top"] = len(top)
+    scan_metrics["threshold_pass"] = sum(change <= -CRASH_BOUNCE_DROP_PCT for change, _, _ in top)
     # Keep entry candidates <24h and unresolved virtual OPEN trades through TP/timeout
     # and after they leave the configured top losers / recover above the -12% threshold.
     from crash_policy import is_active_candidate
@@ -8743,8 +8745,14 @@ def _crash_start_services():
         result['trading'] += ' | OpenAI: ' + ('AÇIK (yalnız analiz)' if ai and ai.enabled else 'KAPALI/anahtar yok')
         result['trading'] += f' | Manuel TP: {"AÇIK" if _CRASH_NIGHT and _CRASH_NIGHT.manual_tp_enabled else "KAPALI"} | kontrol: Telegram aç/kapat; ema.py başlangıç ayarı | Telegram: {_CRASH_CONTROL.status() if _CRASH_CONTROL else "kapalı/ayarsız"}'
         return result
-    _CRASH_HEALTH = Heartbeat(DATA_DIR, _crash_telegram_receipt, health, log)
+    def load_health():
+        from crash_rest_budget import BUDGET
+        return dict(_CRASH_WS_CACHE.health(time.time()),
+                    top_losers=CRASH_BOUNCE_TOP_LOSERS, budget=BUDGET.hourly_stats())
+    _CRASH_HEALTH = Heartbeat(DATA_DIR, _crash_telegram_receipt, health, log,
+                              load_health=load_health)
     _CRASH_HEALTH.start()
+    log(f"[CRASH SCAN CONFIG] top_losers={globals().get('CRASH_BOUNCE_TOP_LOSERS')} | hourly Telegram load report enabled")
 
 
 def _crash_bounce_worker():
