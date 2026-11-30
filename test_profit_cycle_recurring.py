@@ -91,6 +91,25 @@ class RecurringProfitTests(unittest.TestCase):
             self.ctrl.cycle_control("target", "1300")
         self.assertEqual(self.ctrl.state["target"], "1185.00")
 
+    def test_restart_after_trigger_preserves_single_completed_cycle(self):
+        self.ctrl.step()
+        self.ex.broker.balance = Decimal("1185")
+        self.ex.broker.positions_data = [self.position()]
+        self.advance()
+        self.ctrl.step()
+        self.assertEqual(self.ctrl.state["phase"], "CLOSING")
+        # Broker may already be flat after a restart. The durable trigger must
+        # not be discarded or counted more than once.
+        self.ex.broker.positions_data = []
+        self.ctrl = LiveProfitLock(self.ex)
+        self.advance()
+        self.ctrl.step()
+        self.assertEqual(self.ctrl.state["phase"], "WATCH_EXITS")
+        self.advance()
+        self.ctrl.step()
+        self.assertEqual(self.ctrl.state["target"], "1196.85")
+        self.assertEqual(self.ctrl.state["completed_cycles"], 1)
+
     def test_target_can_be_adjusted_during_wait_only(self):
         self.ctrl.step()
         self.assertIn("1200", self.ctrl.cycle_control("target", "1200"))
