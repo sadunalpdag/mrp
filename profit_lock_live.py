@@ -689,8 +689,9 @@ class LiveProfitLock:
             if st.get("phase") != "DONE_DAY":
                 st["phase"] = "DONE_DAY"
                 self._save(st)
-                self.ex.log("[PROFIT CYCLE ONE SHOT] tracked exits flat; no new "
-                            "target until next Paris day")
+                self.ex.log("[PROFIT CYCLE ONE SHOT] tracked exits flat; "
+                            + ("recurring target rearm pending" if self.cycle_settings()["enabled"]
+                               else "no new target until next Paris day"))
             if self.cycle_settings()["enabled"]:
                 self._cycle_arm(equity, instant)
             elif instant.astimezone(PARIS).date().isoformat() != st.get("triggered_day"):
