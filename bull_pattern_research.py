@@ -85,6 +85,42 @@ def extract(row, tf):
     return sym, kind, status, lower, upper, position, item
 
 
+def _paper_market_price(symbol):
+    """Fetch a fresh last-traded futures price solely for a virtual entry."""
+    try:
+        response = legacy.requests.get(
+            "https://fapi.binance.com/fapi/v1/ticker/price",
+            params={"symbol": symbol}, timeout=7)
+        response.raise_for_status()
+        quote = response.json()
+        if not isinstance(quote, dict) or quote.get("symbol") != symbol:
+            return None
+        return legacy._number(quote.get("price"))
+    except Exception as exc:
+        LOG.warning("Bull paper quote unavailable %s: %s", symbol, type(exc).__name__)
+        return None
+
+
+def _paper_open(obj, symbol, status, now):
+    """Open paper-only at signal on new NEAR/FORMING patterns, never BROKEN."""
+    if (obj["entry"] or
+            obj["payload"].get("entry_model") != "SIGNAL_MARKET_V2" or
+            obj["payload"].get("initial_status") not in ("near", "forming") or
+            status not in ("near", "forming")):
+        return False
+    price = _paper_market_price(symbol)
+    if price is None:
+        return False
+    obj["entry"] = price
+    obj["entry_ms"] = now
+    obj["target"] = price * 1.01
+    obj["payload"]["entry_reason"] = "SIGNAL_MARKET_NEAR_FORMING"
+    obj["payload"]["entry_quote_at_ms"] = now
+    obj["payload"]["entry_price_source"] = "BINANCE_FUTURES_LAST_PRICE"
+    obj["payload"]["tp_evaluation_from_ms"] = (now // STEP_MS + 1) * STEP_MS
+    return True
+
+
 def _closed(now):
     return now // STEP_MS * STEP_MS
 
@@ -92,8 +128,10 @@ def _closed(now):
 def _outcome(bars, entry, target, entry_ms):
     if not entry or not target or not entry_ms:
         return "NO_ENTRY"
+    # The partially formed signal candle is not a valid subsequent TP observation.
+    first_eligible_bar = (entry_ms // STEP_MS + 1) * STEP_MS
     for b in bars:
-        if b[0] < entry_ms:
+        if b[0] < first_eligible_bar:
             continue
         if b[2] >= target:
             return "TP_1_PERCENT"
@@ -253,34 +291,24 @@ def step():
                         obj["payload"]["latest"]=latest
                         obj["last_ms"]=now
                         obj["status"]=status
-                        # Paper entry requires confirmed 15m reversal near support or
-                        # confirmed close beyond upper boundary, never status alone.
-                        if not obj["entry"] and lower and upper and upper>lower:
-                            bars,_=legacy._bars(sym,_closed(now),2)
-                            if len(bars)==2:
-                                prev,cur=bars
-                                close=cur[4]
-                                bounce=(position is not None and position<=.20 and
-                                        cur[3]<=lower*1.003 and close>prev[4] and close>lower)
-                                breakout=(status in ("broken","retest") and
-                                          close>upper and prev[4]<=upper)
-                                if (bounce and upper > close * 1.012) or breakout:
-                                    obj["entry"]=close
-                                    obj["entry_ms"]=cur[0]+STEP_MS
-                                    obj["target"]=close*1.01
-                                    obj["payload"]["entry_reason"]="SUPPORT_REBOUND" if bounce else "BREAKOUT"
+                        # Old records stay untouched; never activate BROKEN/RETEST.
+                        _paper_open(obj, sym, status, now)
                         _store(db,obj)
                         continue
                     bars,complete=[],False
-                    payload={"schema":"bull_patterns_learning_v1","id":ident,
+                    payload={"schema":"bull_patterns_learning_v2","id":ident,
                              "symbol":sym,"tf":tf,"kind":kind,
                              "first_ms":now,"original_pattern":item,
+                             "initial_status":status,"entry_model":"SIGNAL_MARKET_V2",
                              "latest":latest,"observations":[latest],
                              "historical_15m":bars,"historical_complete":complete,
                              "candles_8h":[],"candles_24h":[],"mode":"PAPER_ONLY"}
-                    db.execute("INSERT OR IGNORE INTO patterns(id,symbol,tf,kind,first_ms,last_ms,status,payload)"
-                        " VALUES(?,?,?,?,?,?,?,?)",
-                        (ident,sym,tf,kind,now,now,status,json.dumps(payload,separators=(",",":"))))
+                    obj={"entry":None,"entry_ms":None,"target":None,"payload":payload}
+                    _paper_open(obj, sym, status, now)
+                    db.execute("INSERT OR IGNORE INTO patterns(id,symbol,tf,kind,first_ms,last_ms,status,entry,entry_ms,target,payload)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (ident,sym,tf,kind,now,now,status,obj["entry"],obj["entry_ms"],
+                         obj["target"],json.dumps(payload,separators=(",",":"))))
                     db.commit();fresh+=1
                     print("[BULL PATTERN NEW] %s %s %s saved=%s" % (sym,tf,kind,ident),flush=True)
                     legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
