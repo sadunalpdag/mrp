@@ -106,7 +106,8 @@ def _paper_open(obj, symbol, status, now):
     if (obj["entry"] or
             obj["payload"].get("entry_model") != "SIGNAL_MARKET_V2" or
             obj["payload"].get("initial_status") not in ("near", "forming") or
-            status not in ("near", "forming")):
+            status not in ("near", "forming") or
+            now != obj["payload"].get("first_ms")):
         return False
     price = _paper_market_price(symbol)
     if price is None:
@@ -295,7 +296,7 @@ def step():
                         obj["payload"]["latest"]=latest
                         obj["last_ms"]=now
                         obj["status"]=status
-                        # Old records stay untouched; never activate BROKEN/RETEST.
+                        # Never enter old or already-observed signals retroactively.
                         _paper_open(obj, sym, status, now)
                         _store(db,obj)
                         continue
