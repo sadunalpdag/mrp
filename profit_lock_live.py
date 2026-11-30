@@ -715,6 +715,13 @@ class LiveProfitLock:
         phase = st.get("phase")
         if phase in (None, "WAIT_TARGET", "WATCH_EXITS", "DONE_DAY"):
             return
+        if (self.cycle_settings()["enabled"] and phase == "CLOSING"
+                and st.get("one_shot_v2") and st.get("cycle_id")):
+            # Even if the exchange is already flat after a restart, preserve
+            # this cycle's durable snapshot and count its completion exactly once.
+            # The normal CLOSING -> WATCH_EXITS -> DONE_DAY verifier handles it.
+            self.ex.log("[PROFIT CYCLE RECURRING] restart resumes recorded LIMIT close cycle")
+            return
         if phase == "ERROR_LOCK" and not any(
                 st.get(k) for k in ("cycle_id", "position_snapshot", "exit_plan")):
             self.ex.state.pop("profit_lock_live", None)
