@@ -56,6 +56,138 @@ class LiveProfitLock:
         self._save(st)
         self.ex.alert("⚠️ SABİT KÂR HEDEFİ | " + msg)
 
+    def cycle_settings(self):
+        """Read-only settings for the recurring live target. Never uses paper state."""
+        settings = self.ex.state.get("profit_cycle_settings") or {}
+        return {
+            "enabled": os.getenv("CRASH_PROFIT_CYCLE_ENABLED", "0") == "1",
+            "initial_target": str(settings.get("initial_target") or
+                                  os.getenv("CRASH_PROFIT_CYCLE_START", "1185")),
+            "pct": str(settings.get("pct") or
+                       os.getenv("CRASH_PROFIT_CYCLE_PCT", "1")),
+            "pending_target": settings.get("pending_target"),
+        }
+
+    def cycle_status(self):
+        """Safe Bot Status view; no signed API calls or trading mutations."""
+        cfg = self.cycle_settings()
+        st = self.state or {}
+        return {"enabled": cfg["enabled"], "pct": cfg["pct"],
+                "target": str(st.get("target") or cfg["pending_target"] or cfg["initial_target"]),
+                "phase": st.get("phase", "BASLATILMADI"),
+                "completed_cycles": int(st.get("completed_cycles") or 0),
+                "last_completed_target": st.get("last_completed_target"),
+                "pending_target": cfg["pending_target"],
+                "mode": "RECURRING" if st.get("cycle_mode") else "INITIALIZING"}
+
+    def cycle_control(self, key, raw):
+        """Runs only in the NightExecutor serialized control queue."""
+        if not self.cycle_settings()["enabled"]:
+            raise ValueError("Tekrarlanan canli kar hedefi Render'da kapali")
+        value = D(str(raw))
+        if not value.is_finite():
+            raise ValueError("Gecersiz kar hedefi")
+        if key == "pct":
+            if not D("0.5") <= value <= D("20"):
+                raise ValueError("Kar artis yuzdesi 0.5-20 olmali")
+            settings = self.ex.state.setdefault("profit_cycle_settings", {})
+            settings["pct"] = str(value)
+            self.ex.save()
+            return "✅ Yeni kâr döngüsü artışı %" + str(value) + " (sonraki hedefte)"
+        if key == "target":
+            if not D("100") <= value <= D("10000000"):
+                raise ValueError("Canli sabit kar hedefi 100-10000000 USDT olmali")
+            st = self.state or {}
+            if st.get("phase") not in (None, "WAIT_TARGET", "DONE_DAY"):
+                raise ValueError("Kapanis devam ediyor; hedef degistirilmedi")
+            settings = self.ex.state.setdefault("profit_cycle_settings", {})
+            settings["initial_target"] = str(value)
+            if st.get("phase") == "DONE_DAY" or not st:
+                # The next safe re-arm will consume this exact user-supplied target.
+                settings["pending_target"] = str(value)
+            else:
+                st["target"] = str(value)
+                st["cycle_mode"] = True
+                self._save(st)
+            self.ex.save()
+            self.next_poll = 0
+            return "✅ Canlı kâr hedefi " + str(value) + " USDT"
+        raise ValueError("Bilinmeyen kar dongusu ayari")
+
+    def _cycle_arm(self, equity, instant):
+        """Arm next target only after all PREVIOUS frozen exits are exchange-flat."""
+        if not self.cycle_settings()["enabled"]:
+            return False
+        st = self.state
+        if not st or st.get("phase") != "DONE_DAY":
+            return False
+        prior = {(x["symbol"], x["position_side"]) for x in st.get("position_snapshot", [])}
+        live = normalize_positions(self._positions())
+        normal, algo = self._orders()
+        open_ids = {str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
+                    for o in normal + algo}
+        prior_exit_ids = {x.get("id") for x in (st.get("exit_plan") or {}).values()}
+        if prior.intersection(live) or prior_exit_ids.intersection(open_ids):
+            self.ex.log("[PROFIT CYCLE RECURRING] previous exits still active; rearm deferred")
+            return False
+        cfg = self.cycle_settings()
+        pct = D(cfg["pct"])
+        start = D(cfg["initial_target"])
+        if not (D("0.5") <= pct <= D("20") and start.is_finite() and start > 0):
+            raise ValueError("INVALID_RECURRING_PROFIT_SETTINGS")
+        previous_target = D(str(st.get("target") or start))
+        if st.get("cycle_mode"):
+            next_target = previous_target * (D("1") + pct / 100)
+            completed = int(st.get("completed_cycles") or 0) + 1
+        else:
+            next_target = start
+            completed = 0
+        if cfg["pending_target"] is not None:
+            next_target = D(str(cfg["pending_target"]))
+        next_target = next_target.quantize(D("0.01"))
+        if not next_target.is_finite() or next_target <= 0:
+            raise ValueError("INVALID_RECURRING_NEXT_TARGET")
+        armed = initial_state(equity, pct, instant)
+        for key in ("cashflow_from_ms", "cashflow_checked_ms",
+                    "cashflow_seen", "cashflow_total"):
+            if key in st:
+                armed[key] = st[key]
+        armed.update(target=str(next_target), reference=str(previous_target),
+                     cycle_mode=True, completed_cycles=completed,
+                     last_completed_target=(str(previous_target)
+                                            if st.get("cycle_mode") else None),
+                     cycle_started_day=instant.astimezone(PARIS).date().isoformat())
+        settings = self.ex.state.setdefault("profit_cycle_settings", {})
+        settings.pop("pending_target", None)
+        self._save(armed)
+        self.next_poll = self.ex.clock() + 120
+        self.ex.log("[PROFIT CYCLE RECURRING] target=%s pct=%s completed=%d" %
+                    (str(next_target), str(pct), completed))
+        self.ex.alert("🎯 YENİ SABİT KÂR HEDEFİ | " + str(next_target)
+                      + " USDT | Artış %" + str(pct) +
+                      " | Tamamlanan döngü " + str(completed), blocks_entries=False)
+        return True
+
+    def _cycle_initialize(self, instant):
+        """Replace an untriggered legacy target exactly once, never a live close."""
+        if not self.cycle_settings()["enabled"]:
+            return
+        st = self.state
+        if not st or st.get("phase") != "WAIT_TARGET" or st.get("cycle_mode"):
+            return
+        cfg = self.cycle_settings()
+        target = D(str(cfg["pending_target"] or cfg["initial_target"]))
+        pct = D(cfg["pct"])
+        if not (target.is_finite() and target > 0 and D("0.5") <= pct <= D("20")):
+            raise ValueError("INVALID_RECURRING_PROFIT_SETTINGS")
+        st.update(target=str(target.quantize(D("0.01"))), pct=str(pct),
+                  cycle_mode=True, completed_cycles=0,
+                  cycle_started_day=instant.astimezone(PARIS).date().isoformat())
+        self.ex.state.setdefault("profit_cycle_settings", {}).pop("pending_target", None)
+        self._save(st)
+        self.ex.log("[PROFIT CYCLE RECURRING] initial target=%s pct=%s" %
+                    (st["target"], str(pct)))
+
     def _sample(self, force_income=False):
         """Validated single-asset Binance equity, adjusted for cash transfers.
 
@@ -558,7 +690,9 @@ class LiveProfitLock:
                 self._save(st)
                 self.ex.log("[PROFIT CYCLE ONE SHOT] tracked exits flat; no new "
                             "target until next Paris day")
-            if instant.astimezone(PARIS).date().isoformat() != st.get("triggered_day"):
+            if self.cycle_settings()["enabled"]:
+                self._cycle_arm(equity, instant)
+            elif instant.astimezone(PARIS).date().isoformat() != st.get("triggered_day"):
                 new = initial_state(equity, D("1"), instant)
                 for field in ("cashflow_from_ms", "cashflow_checked_ms",
                               "cashflow_seen", "cashflow_total"):
@@ -646,8 +780,15 @@ class LiveProfitLock:
             # Explicit operator re-arm for today's already completed one-shot cycle.
             # The marker is persisted before observing the new target, so a
             # restart cannot reopen the same completed cycle a second time.
+            if self.cycle_settings()["enabled"] and st.get("phase") == "DONE_DAY":
+                self._cycle_arm(equity, instant)
+                st = self.state
+            if self.cycle_settings()["enabled"]:
+                self._cycle_initialize(instant)
+                st = self.state
             rearm_marker = "2026-11-30:1170"
-            if (st.get("phase") == "DONE_DAY" and
+            if (not self.cycle_settings()["enabled"] and
+                    st.get("phase") == "DONE_DAY" and
                     os.getenv("CRASH_FIXED_TARGET_ONCE", "").strip() == rearm_marker and
                     self.ex.state.get("profit_target_once_applied") != rearm_marker):
                 prior = {(p["symbol"], p["position_side"])
@@ -682,7 +823,7 @@ class LiveProfitLock:
                 # Never change a triggered close cycle or reapply after restart.
                 override = os.getenv("CRASH_FIXED_TARGET_ONCE", "").strip()
                 marker = "2026-11-30:1170"
-                if (override == marker and
+                if (not self.cycle_settings()["enabled"] and override == marker and
                         self.ex.state.get("profit_target_once_applied") != marker):
                     target = D("1170")
                     if not target.is_finite() or target <= 0:
