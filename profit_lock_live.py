@@ -121,13 +121,14 @@ class LiveProfitLock:
         st = self.state
         if not st or st.get("phase") != "DONE_DAY":
             return False
-        prior = {(x["symbol"], x["position_side"]) for x in st.get("position_snapshot", [])}
-        live = normalize_positions(self._positions())
+        # DONE_DAY itself is persisted only after the frozen snapshot was
+        # verified flat. A NEW independent position in the same symbol must
+        # not block the next cycle, but an old close order still present must.
         normal, algo = self._orders()
         open_ids = {str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
                     for o in normal + algo}
         prior_exit_ids = {x.get("id") for x in (st.get("exit_plan") or {}).values()}
-        if prior.intersection(live) or prior_exit_ids.intersection(open_ids):
+        if prior_exit_ids.intersection(open_ids):
             self.ex.log("[PROFIT CYCLE RECURRING] previous exits still active; rearm deferred")
             return False
         cfg = self.cycle_settings()
