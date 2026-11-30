@@ -37,6 +37,10 @@ class FakeExecutor:
         elif action == "off":
             self.enabled.is_set.return_value = False
             self.state["paused"] = True
+        elif action.startswith("profit_target:"):
+            self.profit_lock.cycle_status.return_value["target"] = action.split(":", 1)[1]
+        elif action.startswith("profit_pct:"):
+            self.profit_lock.cycle_status.return_value["pct"] = action.split(":", 1)[1]
         else:
             key, value = action.split(":")
             attribute = {"limit":"max_daily", "amount":"position_usdt",
