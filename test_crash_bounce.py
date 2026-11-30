@@ -115,6 +115,39 @@ class CrashBounceTests(unittest.TestCase):
         self.g["_TG_COMMAND_CONTEXT"].active=True
         self.assertTrue(self.g["tg_send"]("explicit command"))
 
+    def test_production_top_30_and_paper_universe_stays_25(self):
+        tree=ast.parse(Path(__file__).with_name("ema.py").read_text())
+        actual=next(ast.literal_eval(n.value) for n in tree.body
+                    if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and
+                        t.id=="CRASH_BOUNCE_TOP_LOSERS" for t in n.targets))
+        self.assertEqual(actual,30)
+        self.g["CRASH_BOUNCE_TOP_LOSERS"]=actual
+        self.tickers=[dict(symbol=f"C{i:02}USDT",priceChangePercent=str(-60+i),
+                           lastPrice="1") for i in range(35)]
+        market={t["symbol"]:".001" for t in self.tickers}
+        state={"history":[],"symbols":{}}
+        self.g["run_crash_bounce_alerts"](state,market,self.now)
+        self.assertEqual(len(state["history"]),30)
+        self.assertEqual([r["loser_rank"] for r in state["history"]],list(range(1,31)))
+        self.assertEqual(self.g["_LLM_AUTO_PAPER_UNIVERSE"][1],
+                         tuple(t["symbol"] for t in self.tickers[:25]))
+        scan=next(c.args[0] for c in self.g["_crash_append_data"].call_args_list
+                  if c.args[0]["type"]=="scan")
+        self.assertEqual(scan["configuration"]["top_losers"],30)
+        self.assertEqual(len(scan["top20"]),30)  # preserve legacy archive field
+
+    def test_top_30_does_not_request_candles_below_drop_threshold(self):
+        self.g["CRASH_BOUNCE_TOP_LOSERS"]=30
+        self.tickers=[dict(symbol=f"C{i:02}USDT",priceChangePercent=str(-36+i),
+                           lastPrice="1") for i in range(35)]
+        market={t["symbol"]:".001" for t in self.tickers}
+        self.g["_crash_get_candles"]=Mock(return_value=self.rows)
+        state={"history":[],"symbols":{}}
+        self.g["run_crash_bounce_alerts"](state,market,self.now)
+        self.assertEqual(self.g["_crash_get_candles"].call_count,25)
+        self.assertEqual(len(state["history"]),25)
+        self.assertEqual(len(self.g["_CRASH_WS_CACHE"].reconcile.call_args.args[0]),30)
+
     def test_top_20_ranking_applied_first(self):
         self.tickers=[dict(symbol=f"C{i:02}USDT",priceChangePercent=str(-40+i),
                            lastPrice="1") for i in range(25)]

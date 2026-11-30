@@ -6313,7 +6313,7 @@ def update_max_profit_tracking():
 CRASH_BOUNCE_STATE_FILE = os.path.join(DATA_DIR, "crash_bounce_state.json")
 CRASH_BOUNCE_SCAN_SECONDS = 180
 CRASH_DATA_FALLBACK_ENABLED = 1  # WS/cache -> REST -> Binance daily archive
-CRASH_BOUNCE_TOP_LOSERS = 25
+CRASH_BOUNCE_TOP_LOSERS = 30
 CRASH_BOUNCE_DROP_PCT = 12.0
 CRASH_BOUNCE_FILTER_VERSION = "five_day_entry_v2_only"
 CRASH_V2_SIGNAL_TTL_SECONDS = 280
@@ -8037,7 +8037,7 @@ def _crash_ws_track_trade(symbol, price, observed_at, trade_id, force_gap=False)
 
 
 _CRASH_WS_CACHE = CrashBounceWebSocketCache()
-_LLM_AUTO_PAPER_UNIVERSE = (0.0, ())  # immutable, latest actual Crash top 25
+_LLM_AUTO_PAPER_UNIVERSE = (0.0, ())  # immutable, first 25 of actual Crash ranking
 _CRASH_DAY_TRADER_WS_FEED = None  # Separate WS-only research feed, never orders.
 _crash_seed_retry = {}
 _crash_seed_attempts = []
@@ -8235,7 +8235,7 @@ def run_crash_bounce_alerts(state, market, now=None, tickers=None, candles_get=N
     scan_metrics = dict(candles_ok=0, candles_wait=0, candles_partial=0,
                         candidates=0, scan_errors=0)
     # Rank the trading futures universe before applying threshold/cooldown.
-    # Do not replace a cooldown coin with the 21st loser.
+    # Do not replace a cooldown coin with a coin outside the configured rank cap.
     ranked = []
     for ticker in tickers:
         if (not isinstance(ticker, dict) or ticker.get("symbol") not in market
@@ -8250,9 +8250,11 @@ def run_crash_bounce_alerts(state, market, now=None, tickers=None, candles_get=N
     ranked.sort(key=lambda item: (item[0], item[1]))
     top = ranked[:CRASH_BOUNCE_TOP_LOSERS]
     global _LLM_AUTO_PAPER_UNIVERSE
-    _LLM_AUTO_PAPER_UNIVERSE = (now, tuple(sym for _, sym, _ in top))
+    _LLM_AUTO_PAPER_UNIVERSE = (now, tuple(sym for _, sym, _ in top[:25]))
+    scan_metrics["top_losers"] = CRASH_BOUNCE_TOP_LOSERS
+    scan_metrics["ranked_top"] = len(top)
     # Keep entry candidates <24h and unresolved virtual OPEN trades through TP/timeout
-    # and after they leave the top 25 / recover above the -12% threshold.
+    # and after they leave the configured top losers / recover above the -12% threshold.
     from crash_policy import is_active_candidate
     watching = {sym for sym, rec in state["symbols"].items()
                 if is_active_candidate(rec, now) and sym in market
