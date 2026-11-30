@@ -592,6 +592,13 @@ class NightExecutor:
         return (f"{'DURDU: '+self.state['halt'] if self.state['halt'] else ('AÇIK' if self.enabled.is_set() else 'KAPALI')} | bugün {count}/{self.max_daily} | sembol sınırı {self.max_symbols} | açık pozisyon limiti {self.max_open_positions} | bekleyen alış limiti {self.max_pending_entries} | pozisyon {self.position_usdt} USDT | sermaye oranlı günlük tutar {auto_size_text} | 10x | 24 saat | giriş mutabakatı: {pending_check} (yerel kayıt) | karantina: {quarantined}{live_hint} | {stream}")
 
     def apply_control(self, action):
+        if action.startswith(('profit_target:', 'profit_pct:')):
+            kind, raw = action.split(':', 1)
+            try:
+                return self.profit_lock.cycle_control(
+                    'target' if kind == 'profit_target' else 'pct', raw)
+            except (ValueError, ArithmeticError) as exc:
+                return '⚠️ ' + str(exc)[:110]
         if action in ('auto_size_on', 'auto_size_off'):
             on = action == 'auto_size_on'
             if not on and os.getenv('CRASH_AUTO_POSITION_SIZING_ENABLED', '0') == '1':
