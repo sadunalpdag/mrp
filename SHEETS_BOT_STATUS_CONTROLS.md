@@ -39,10 +39,39 @@ CRASH_SHEETS_ALLOW_LIVE_ON=1 ayari gereklidir. Bu ayar varsayilan olarak
 kapalidir; tek basina botu acmaz. Kapatmak bu ek izne bagli degildir.
 
 Sanal gunluk kar % hedefi gercek pozisyon kapatmaz, TP koymaz, emir
-silmez. Gercek kar-kilidi kapanis islemi henüz uygulanmamistir.
+silmez. Gercek sabit kar-kilidi islemi ayrica calisir; sanal kontrol onu degistirmez.
 
 Read-only satirlar: bugunku kullanilan sayac (sifirlayarak limit atlamayi
 engellemek icin kilitli), 10x kaldirac, manuel TP acilis ayari ve gercek gunluk kar kapanisi.
+
+## Tekrarlanan CANLI sabit kar hedefi (yeni)
+
+Render'da `CRASH_PROFIT_CYCLE_ENABLED=1` acildiginda ilk canli hedef
+`CRASH_PROFIT_CYCLE_START=1185` USDT ve hedef artis orani
+`CRASH_PROFIT_CYCLE_PCT=1` (%1) olarak baslar. Bunlar yalniz ilk
+baslangic varsayilanidir; sonradan Sheets'ten onaylanmis degerler /data
+altindaki executor durumunda saklanir.
+
+Ornek: **1185.00 → 1196.85 → 1208.82 → 1220.91 USDT**.
+Artis, fiyat hedefi gordugunde hemen degil, sabit hedefin LIMIT kapanisina
+alindigi eski pozisyon ve emirlerin Binance'de kapandigi dogrulandiginda
+yapilir. Bir Paris gununde birden fazla dongu yapilabilir. Tum dongulerde
+ayni katlama kullanilir; gece yarisi dongu sayacini sifirlamaz.
+
+Mevcut **Bot Status** sayfasinda D:I panelinin sonuna uc satir eklendi:
+- **CANLI sabit kar hedefi (USDT):** F hucreye yeni hedef, I hucreye
+  **RISK ONAY**. Kapanis sirasinda hedef degistirilemez.
+- **CANLI sonraki hedef artis (%):** F hucreye yeni oran (0,5-20),
+  I hucreye **UYGULA**. Guncelleme halihazirda kurulmus hedefi degistirmez;
+  bir sonraki kapanisi dogrulanan dongude hesaplanir.
+- **CANLI kar dongusu durumu:** sadece okuma (WAIT_TARGET / CLOSING /
+  WATCH_EXITS, tamamlanan dongu sayisi).
+
+Bu bolumun altindaki CANLI SABIT KAR DONGUSU gostergesi eski 1193 USDT
+sanal hedefini degil, aktif gercek kapanis hedefini gosterir. Bu ayarlar
+Binance emri gondermez: eski hedefin tetiklenmesinde sadece var olan
+LIVE LIMIT-kapanis akisi calisir. Baslangicta panel eskiden kalma onaylari
+temizler; bekleyen onaylar yeniden girilmelidir.
 
 ## Guvenlik
 
