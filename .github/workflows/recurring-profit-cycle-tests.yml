@@ -1,0 +1,23 @@
+name: Recurring live profit cycle safety
+on:
+  push:
+    branches: [master]
+    paths:
+      - profit_lock_live.py
+      - crash_night.py
+      - crash_sheets_controls.py
+      - test_profit_cycle_recurring.py
+      - test_crash_sheets_controls.py
+      - .github/workflows/recurring-profit-cycle-tests.yml
+  workflow_dispatch:
+jobs:
+  offline-safety:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install requests gspread google-auth
+      - run: python -m py_compile profit_lock_live.py crash_night.py crash_sheets_controls.py test_profit_cycle_recurring.py
+      - run: python -m unittest -v test_profit_cycle_recurring test_crash_sheets_controls test_profit_one_shot_v2 test_profit_lock_live
