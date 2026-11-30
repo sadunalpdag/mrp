@@ -21,7 +21,7 @@ ROWS = [
     ("COUNTER", "Bugunku kullanilan giris", "Sadece bilgi; sayac sifirlama guvenlik icin kilitli.", False),
     ("MANUAL_TP", "Elle acilan pozisyona TP", "Yalniz Render baslangic ayari; bu panelden degismez.", False),
     ("LEVERAGE", "Kaldirac", "10x, kodda sabit. Bu panelden degismez.", False),
-    ("REAL_PROFIT", "Gunluk karla GERCEK kapanis", "GELISTIRILMEDI: Yalniz sanal fotoğraf; GERCEK TP YOK.", False),
+    ("REAL_PROFIT", "Gercek sabit kar LIMIT kapanisi", "Aktif canli dongu; tetiklenince yalniz LIMIT. Yeni alis diger coinlerde devam.", False),
     ("AUTO_SIZE", "Sermayeye gore gunluk pozisyon tutari",
      "Render uzerinden yonetilir; Paris gece yarisi dunun kapanis sermayesi / 3. Yalniz yeni alis.", False),
     ("PROFIT_TARGET", "CANLI sabit kar hedefi (USDT)",
