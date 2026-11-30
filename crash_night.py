@@ -1475,6 +1475,8 @@ class NightExecutor:
             'ALERT_PENDING': 'İşlemi engelleyen güvenlik uyarısı henüz tamamlanmadı.',
             'TRACKING_INACTIVE': 'Sanal giriş takibi artık aktif değil.',
             'RISK_BLOCKED': '4 risk kriteri, eski veya eksik risk değerlendirmesi nedeniyle giriş yasak.',
+            'NEW_LOWS_4H_BLOCKED': 'Son 4 saatte 4 veya daha fazla yeni dip; giriş yasak.',
+            'NEW_LOWS_4H_MISSING': 'Son 4 saatlik yeni dip sayısı bilinmiyor; giriş yasak.',
             'OPEN_LIMIT_REACHED': 'Açık pozisyon limiti doldu. Yeni BUY gönderilmedi.',
             'PENDING_LIMIT_REACHED': 'Bekleyen giriş emri limiti doldu. Yeni BUY gönderilmedi.',
         }
@@ -1567,7 +1569,8 @@ class NightExecutor:
         fraction = position_fraction(record)
         if risk_block or fraction is None or fraction <= 0:
             self.log(f'[CRASH RISK ENTRY SKIP] {symbol}: {risk_block or "INVALID_RISK_FRACTION"}')
-            self.entry_skip(symbol, 'RISK_BLOCKED')
+            self.entry_skip(symbol, risk_block if risk_block in ('NEW_LOWS_4H_BLOCKED', 'NEW_LOWS_4H_MISSING')
+                            else 'RISK_BLOCKED')
             return
         configured_usdt = self.position_usdt
         target_usdt = configured_usdt * D(str(fraction))

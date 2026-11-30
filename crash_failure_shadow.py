@@ -15,6 +15,8 @@ SIZING_VERSION = "risk_count_sizing_v2_four_flags"
 LEGACY_SIZING_VERSION = "risk_count_sizing_v1"
 FLAG_NAMES = ("weak_volume", "falling_rsi_ema", "repeat_lower_entry", "low_atr_15m")
 ATR_MIN_PCT = 1.3
+NEW_LOWS_4H_BLOCK_COUNT = 4
+NEW_LOWS_4H_GATE_VERSION = "new_lows_4h_gate_v1"
 REPEAT_LOOKBACK_SECONDS = 72 * 3600
 
 
@@ -46,6 +48,22 @@ def number(value, minimum=None, maximum=None):
             maximum is not None and x > maximum):
         return None
     return x
+
+
+def new_lows_4h_count(record):
+    """Use the same signal-time closed-candle metric as the research archive."""
+    metrics = ((record.get("v2_features") or {}).get("strength_score") or {}).get("metrics") or {}
+    count = number(metrics.get("new_lows_4h"), 0, 16)
+    return int(count) if count is not None and count.is_integer() else None
+
+
+def new_lows_4h_block_reason(record):
+    count = new_lows_4h_count(record)
+    if count is None:
+        return "NEW_LOWS_4H_MISSING"
+    if count >= NEW_LOWS_4H_BLOCK_COUNT:
+        return "NEW_LOWS_4H_BLOCKED"
+    return None
 
 
 def assess(record, earlier_records):
@@ -95,11 +113,15 @@ def assess(record, earlier_records):
     }
     flagged = sum(value is True for value in flags.values())
     known = sum(value is not None for value in flags.values())
+    dip_count = new_lows_4h_count(record)
+    dip_block = new_lows_4h_block_reason(record)
     return {
         "version": VERSION,
         "observed_at": created,
         "blocks_v2": False,
-        "blocks_live_entry": flagged == len(FLAG_NAMES) or known < len(FLAG_NAMES),
+        "blocks_live_entry": flagged == len(FLAG_NAMES) or known < len(FLAG_NAMES) or dip_block is not None,
+        "new_lows_4h_gate": {"version": NEW_LOWS_4H_GATE_VERSION, "count": dip_count,
+                             "threshold": NEW_LOWS_4H_BLOCK_COUNT, "reason": dip_block},
         "sizing_policy_version": SIZING_VERSION,
         "position_fraction": (None if known < len(FLAG_NAMES)
                               else 0.0 if flagged == 4 else 0.3 if flagged == 3
@@ -122,7 +144,7 @@ def assess(record, earlier_records):
 
 
 def entry_block_reason(record):
-    """New BUYs blocked on four true flags or incomplete/old assessment."""
+    """New BUYs blocked on four true flags, incomplete/old assessment, or 4+ new lows."""
     data = record.get("failure_shadow")
     if not isinstance(data, dict) or data.get("version") != VERSION:
         return "RISK_ASSESSMENT_MISSING"
@@ -133,7 +155,7 @@ def entry_block_reason(record):
         return "RISK_METRICS_INCOMPLETE"
     if all(flags[name] is True for name in FLAG_NAMES):
         return "RISK_4_OF_4"
-    return None
+    return new_lows_4h_block_reason(record)
 
 
 def format_warning(result):
@@ -163,6 +185,12 @@ def format_warning(result):
               "⚖️ 2/4 RİSK: otomatik pozisyon tutarının %50'si; TP hedefi %0,5.\n"
               if fraction == 0.5 else
               "✅ 0–1/4 RİSK: otomatik pozisyon tutarının %100'ü; TP hedefi %1.\n")
+    dip_gate = result.get("new_lows_4h_gate") or {}
+    if dip_gate.get("reason") == "NEW_LOWS_4H_BLOCKED":
+        action = (f"⛔ DİP FİLTRESİ: son 4 saatte {dip_gate['count']} yeni dip "
+                  f"(sınır ≥{NEW_LOWS_4H_BLOCK_COUNT}); otomatik GERÇEK ALIŞ YAPILMAYACAK.\n")
+    elif dip_gate.get("reason") == "NEW_LOWS_4H_MISSING":
+        action = "⏸️ EKSİK VERİ: 4 saatlik yeni dip sayısı bilinmiyor; otomatik GERÇEK ALIŞ YAPILMAYACAK.\n"
     label = " | ".join(hits) if hits else "belirgin risk işareti yok"
     return (f"🔎 TP RİSK ETİKETLERİ: {len(hits)}/4 — {label}{missing}\n"
             + action + "Deneysel; TP olasılığı değildir. Sinyal ve sanal takip devam eder.\n")
@@ -244,7 +272,7 @@ def summarize(records, executor_orders=None):
         "version": VERSION,
         "sizing_policy_version": SIZING_VERSION,
         "v2_gating": False,
-        "live_entry_gate": "0/1 full; 2 half; 3 thirty percent; 4 or unknown blocked",
+        "live_entry_gate": "0/1 full; 2 half; 3 thirty percent; 4 or unknown blocked; independent 4h new lows >=4 or unknown blocked",
         "groups": result,
         "sizing_cohorts_prospective": sizing,
         "notes": "Cohorts overlap. OPEN is unresolved, not a loss. Resolved TP excludes OPEN. "

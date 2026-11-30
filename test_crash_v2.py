@@ -76,7 +76,7 @@ class CrashV2Tests(unittest.TestCase):
         env = dict(CRASH_V2_SIGNAL_TTL_SECONDS=280,
                    CRASH_LIVE_ENTRY_TTL_SECONDS=120,
                    _crash_save_state=Mock(), _crash_append_data=Mock(),
-                   _crash_telegram_receipt=receipt, time=time)
+                   _crash_telegram_receipt=receipt, time=time, log=Mock())
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "ema.py", "exec"), env)
         return env, receipt
 
@@ -86,7 +86,7 @@ class CrashV2Tests(unittest.TestCase):
                       v2_sent=False, tracking_status="WAIT_ENTRY", symbol="TESTUSDT",
                       change_24h=-15, entry="1.000", tp="1.010", last_price="0.995",
                       v2_features=dict(recovery_4h_pct=1.2, rsi14=24, candles=480,
-                                       return_5d_pct=-13),
+                                       return_5d_pct=-13, strength_score={"metrics": {"new_lows_4h": 0}}),
                       failure_shadow=dict(version='tp_nonclosure_entry_gate_v2_atr',
                           flags=dict(weak_volume=False, falling_rsi_ema=False,
                                      repeat_lower_entry=False, low_atr_15m=False)))
@@ -133,6 +133,18 @@ class CrashV2Tests(unittest.TestCase):
                 env['_crash_send_pending'](state,105)
                 self.assertEqual(executor.submit.call_count,int(allowed))
                 self.assertTrue(record['v2_sent'])
+
+    def test_four_new_lows_still_delivers_but_never_submits(self):
+        env, receipt = self._delivery_context()
+        executor = Mock()
+        env['_CRASH_NIGHT'] = executor
+        state, record = self._candidate()
+        record['v2_features']['strength_score']['metrics']['new_lows_4h'] = 4
+        env['_crash_send_pending'](state, 105)
+        self.assertTrue(record['v2_sent'])
+        self.assertEqual(record['tracking_status'], 'WAIT_ENTRY')
+        executor.submit.assert_not_called()
+        self.assertIn('Son 4 saatte 4 yeni dip', receipt.call_args.args[0])
 
     def test_failed_signal_delivery_never_submits_gtc(self):
         env, receipt = self._delivery_context()

@@ -119,6 +119,7 @@ class NightTests(unittest.TestCase):
         self.e = self.make()
         self.r = dict(symbol='AUSDT', signal_id='signal-1', entry='10', tp='10.10',
                       v2_status='STRONG_V2', v2_sent=True, tracking_status='OPEN',
+                      v2_features={'strength_score': {'metrics': {'new_lows_4h': 0}}},
                       failure_shadow=dict(version='tp_nonclosure_entry_gate_v2_atr',
                           flags=dict(weak_volume=False, falling_rsi_ema=False,
                                      repeat_lower_entry=False, low_atr_15m=False)))

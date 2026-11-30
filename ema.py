@@ -6646,8 +6646,16 @@ def _crash_send_pending(state, now):
             from crash_failure_shadow import entry_block_reason, position_fraction
             block_reason = entry_block_reason(record)
             if block_reason:
-                message = message.replace('Gerçek emir yok.',
-                    '4 risk kriteri veya eksik risk verisi: otomatik GTC alış emri GÖNDERİLMEZ.')
+                if block_reason in ('NEW_LOWS_4H_BLOCKED', 'NEW_LOWS_4H_MISSING'):
+                    from crash_failure_shadow import new_lows_4h_count
+                    count = new_lows_4h_count(record)
+                    detail = (f'Son 4 saatte {count} yeni dip (sınır ≥4)' if count is not None
+                              else '4 saatlik yeni dip sayısı eksik')
+                    message = message.replace('Gerçek emir yok.',
+                        f'{detail}: otomatik GTC alış emri GÖNDERİLMEZ.')
+                else:
+                    message = message.replace('Gerçek emir yok.',
+                        '4 risk kriteri veya eksik risk verisi: otomatik GTC alış emri GÖNDERİLMEZ.')
             else:
                 fraction = position_fraction(record)
                 size_label = '%30' if fraction == 0.3 else '%50' if fraction == 0.5 else '%100'
@@ -6688,7 +6696,8 @@ def _crash_send_pending(state, now):
             executor = globals().get('_CRASH_NIGHT')
             if executor is not None:
                 from crash_failure_shadow import entry_block_reason
-                if entry_block_reason(record) is None:
+                block_reason = entry_block_reason(record)
+                if block_reason is None:
                     # The Telegram delivery is fresh, but the underlying market
                     # candidate may not be. Never auto-buy an old snapshot.
                     candidate_age = max(now, receipt['accepted_at']) - record['created_at']
@@ -6702,7 +6711,11 @@ def _crash_send_pending(state, now):
                         # Tell the operator why without blocking other coins.
                         executor.entry_skip(record['symbol'],
                                             'SIGNAL_CANDIDATE_EXPIRED')
-                # Four true risk flags or incomplete/legacy labels: Telegram + virtual tracking only.
+                elif block_reason in ('NEW_LOWS_4H_BLOCKED', 'NEW_LOWS_4H_MISSING'):
+                    from crash_failure_shadow import new_lows_4h_count
+                    log(f"[CRASH AUTO ENTRY SKIP] {record['symbol']}; reason={block_reason}; "
+                        f"new_lows_4h={new_lows_4h_count(record)}; threshold=4; Telegram + virtual tracking only")
+                # Four true risk flags, incomplete/legacy labels or dip gate: Telegram + virtual tracking only.
                 # NightExecutor.enter independently rechecks sizing and safety before real BUY.
         else:
             record["v2_delivery_status"] = ("UNKNOWN_DELIVERY" if receipt.get("ambiguous")
@@ -6811,6 +6824,7 @@ def _crash_review_candidate(state, record, now, allow_rest=False):
                         "signal_id":record["signal_id"],"symbol":record["symbol"],
                         "v2_status":record["v2_status"],
                         "five_day_context":(record.get("v2_features") or {}).get("five_day_context"),
+                        "new_lows_4h_gate":(record.get("failure_shadow") or {}).get("new_lows_4h_gate"),
                         "delivery_status":record.get("v2_delivery_status")},now)
 
 
@@ -8682,6 +8696,9 @@ def _crash_start_services():
                 f'paused={executor.state.get("paused")}; enabled={executor.enabled.is_set()}; '
                 f'halt={executor.state.get("halt") or "none"}; '
                 f'profit_blocked={executor.profit_lock.entries_blocked()}')
+            from crash_failure_shadow import NEW_LOWS_4H_BLOCK_COUNT, NEW_LOWS_4H_GATE_VERSION
+            log(f"[CRASH DIP ENTRY GATE] version={NEW_LOWS_4H_GATE_VERSION}; "
+                f"new_lows_4h>={NEW_LOWS_4H_BLOCK_COUNT} blocked; missing blocked; automatic BUY only")
             executor.public_rest_blocked = lambda: time.time() < _crash_cooldown_until or BinanceRateLimiter.is_banned()
             executor.start()
             # Old duplicate paper monitor retired. The independent

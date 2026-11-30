@@ -13,7 +13,7 @@ from test_crash_services import FakeBroker, timestamp
 
 
 def candidate(symbol="AUSDT", at=1_000_000.0, entry="10",
-              green=0.50, volume=2.0, rsi=1.0, ema=0.04, atr=2.0):
+              green=0.50, volume=2.0, rsi=1.0, ema=0.04, atr=2.0, new_lows=0):
     return {
         "symbol": symbol, "signal_id": symbol + ":" + str(at),
         "created_at": at, "entry": entry, "tp": "10.10",
@@ -27,6 +27,7 @@ def candidate(symbol="AUSDT", at=1_000_000.0, entry="10",
                 "rsi_delta_1h": rsi,
                 "ema25_slope_change_1h_pp": ema,
                 "atr14_pct": atr,
+                "new_lows_4h": new_lows,
             }
         }}
     }
@@ -45,6 +46,39 @@ class NonclosureLabelsTests(unittest.TestCase):
         self.assertEqual(shadow["known_flags"], 4)
         self.assertFalse(shadow["blocks_live_entry"])
         self.assertIsNone(entry_block_reason(r))
+
+    def test_new_lows_boundary_independent_of_other_flags(self):
+        for count, reason in [(0, None), (3, None), (4, "NEW_LOWS_4H_BLOCKED"),
+                              (5, "NEW_LOWS_4H_BLOCKED"), (16, "NEW_LOWS_4H_BLOCKED"),
+                              (None, "NEW_LOWS_4H_MISSING"), (3.5, "NEW_LOWS_4H_MISSING")]:
+            with self.subTest(count=count):
+                r = candidate(new_lows=count)
+                shadow = self.risk(r)
+                self.assertEqual(shadow["flag_count"], 0)
+                self.assertEqual(shadow["blocks_live_entry"], reason is not None)
+                self.assertFalse(shadow["blocks_v2"])
+                self.assertEqual(entry_block_reason(r), reason)
+                if reason:
+                    self.assertIn("YAPILMAYACAK", format_warning(shadow))
+
+    def test_new_lows_executor_blocks_before_buy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            broker = FakeBroker()
+            clock = timestamp("2026-11-03T20:00:00")
+            executor = NightExecutor(directory, broker, Mock(return_value={"ok": True}),
+                                     Mock(), lambda: clock, enabled=True)
+            self.addCleanup(executor.guard.close)
+            r = candidate(at=clock-1, new_lows=4)
+            self.risk(r)
+            executor.enter(r, clock)
+            self.assertEqual(broker.buys, [])
+            self.assertEqual(executor.daily_count(), 0)
+            self.assertEqual(executor.state["orders"], {})
+            # Exactly three new lows must still allow the normal risk policy.
+            r = candidate(at=clock-1, new_lows=3)
+            self.risk(r)
+            executor.enter(r, clock)
+            self.assertEqual(len(broker.buys), 1)
 
     def test_weak_green_share_and_volume_uses_full_size(self):
         r = candidate(green=.17, volume=1.27, rsi=2, ema=.02)
