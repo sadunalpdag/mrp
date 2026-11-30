@@ -129,7 +129,7 @@ def _outcome(bars, entry, target, entry_ms):
     if not entry or not target or not entry_ms:
         return "NO_ENTRY"
     # The partially formed signal candle is not a valid subsequent TP observation.
-    first_eligible_bar = (entry_ms // STEP_MS + 1) * STEP_MS
+    first_eligible_bar = ((entry_ms + STEP_MS - 1) // STEP_MS) * STEP_MS
     for b in bars:
         if b[0] < first_eligible_bar:
             continue
