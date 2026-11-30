@@ -43,6 +43,38 @@ class PatternTests(unittest.TestCase):
         self.assertEqual(bp._outcome(bars,100,105,900000),"NO_TP")
         self.assertEqual(bp._outcome(bars,None,None,None),"NO_ENTRY")
 
+    def test_paper_opens_only_near_and_forming(self):
+        for status in ("near", "forming"):
+            obj={"entry":None,"entry_ms":None,"target":None,
+                 "payload":{"entry_model":"SIGNAL_MARKET_V2",
+                            "initial_status":status}}
+            with patch.object(bp,"_paper_market_price",return_value=100) as quote:
+                self.assertTrue(bp._paper_open(obj,"BTCUSDT",status,1_000_123))
+                quote.assert_called_once_with("BTCUSDT")
+            self.assertEqual(obj["entry"],100)
+            self.assertEqual(obj["target"],101)
+            self.assertEqual(obj["entry_ms"],1_000_123)
+
+    def test_paper_never_opens_broken_or_old_records(self):
+        for initial,current,model in (
+            ("broken","broken","SIGNAL_MARKET_V2"),
+            ("forming","broken","SIGNAL_MARKET_V2"),
+            ("broken","near","SIGNAL_MARKET_V2"),
+            ("near","near",None),
+        ):
+            obj={"entry":None,"entry_ms":None,"target":None,
+                 "payload":{"entry_model":model,"initial_status":initial}}
+            with patch.object(bp,"_paper_market_price",return_value=100) as quote:
+                self.assertFalse(bp._paper_open(obj,"BTCUSDT",current,1_000_123))
+                quote.assert_not_called()
+
+    def test_immediate_entry_ignores_partially_formed_signal_bar(self):
+        now=900001
+        bars=[[900000,100,103,99,102,1],
+              [1800000,101,103,100,102,1]]
+        self.assertEqual(bp._outcome(bars,100,101,now),"TP_1_PERCENT")
+        self.assertEqual(bp._outcome(bars[:1],100,101,now),"NO_TP")
+
     def test_paper_module_has_no_broker_import(self):
         import inspect
         source=inspect.getsource(bp)
