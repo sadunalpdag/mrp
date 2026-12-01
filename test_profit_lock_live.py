@@ -94,6 +94,19 @@ class LiveLockTests(unittest.TestCase):
     def advance(self):
         self.clock[0] += 130
 
+    def test_validated_live_equity_is_saved_for_daily_performance(self):
+        from pathlib import Path
+        self.ctrl.step()
+        path = Path(self.temp.name) / "crash_live_equity_observation.json"
+        sample = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(sample["mode"], "LIVE_VERIFIED")
+        self.assertEqual(sample["last_equity"], "800")
+        self.advance()
+        self.ex.broker.balance = Decimal("810")
+        self.ctrl.step()
+        sample = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(sample["last_equity"], "810")
+
     def test_target_persists_missed_days(self):
         self.assertTrue(self.ctrl.entries_blocked())
         self.ctrl.step()
