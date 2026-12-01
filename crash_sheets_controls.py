@@ -11,8 +11,6 @@ from decimal import Decimal, InvalidOperation
 HEADER = ["AYAR", "MEVCUT", "YENI DEGER", "ACIKLAMA", "SONUC", "ONAY"]
 ROWS = [
     ("LIVE", "Gercek otomatik alis", "AÇIK/KAPALI. Acmak icin CANLI ONAY; kapatmak icin UYGULA.", True),
-    ("PAPER", "Sanal gunluk kar takibi", "AÇIK/KAPALI. Emir olusturmaz; yalniz gozlem.", True),
-    ("TARGET", "Gunluk kar hedefi (%)", "0,5-20. Yeni oran ertesi Paris gunu uygulanir. SANAL.", True),
     ("DAILY", "Gunluk yeni giris limiti", "1-50. Artirmak icin RISK ONAY; azaltmak icin UYGULA.", True),
     ("AMOUNT", "Pozisyon USDT", "GUNLUK: dunun kapanis sermayesi / 3, yukari yuvarlama. Telegram gun ici degistirebilir; Sheets salt okunur.", False),
     ("SYMBOLS", "Eszamanli sembol limiti", "1-50. Acik + bekleyen kapasitesi. Artis: RISK ONAY.", True),
@@ -83,11 +81,7 @@ def _decimal(raw, minimum, maximum, integer=False):
 
 
 def _values(executor):
-    from daily_profit_lock_paper import load_settings
-    settings = load_settings()
     result = {
-        "PAPER": "AÇIK" if settings["enabled"] and os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1" else "KAPALI",
-        "TARGET": str(settings["target_pct"]),
         "LEVERAGE": "10x", "REAL_PROFIT": "CANLI LIMIT KAPANIS",
     }
     if executor is None:
@@ -138,19 +132,11 @@ def _apply(key, raw, approval, executor):
             return False, "⚠️ Degisiklik henuz dogrulanamadi"
         return True, "✅ " + str(value) + (
             " USDT hedef kaydedildi" if key == "PROFIT_TARGET" else "% sonraki hedefe uygulanacak")
-    if key in ("LIVE", "PAPER"):
+    if key == "LIVE":
         on = _mode(raw)
-        expected = ("CANLI ONAY" if on else "UYGULA") if key == "LIVE" else "UYGULA"
+        expected = "CANLI ONAY" if on else "UYGULA"
         if text != expected:
             raise ValueError("I sutununa " + expected + " yazin")
-        if key == "PAPER":
-            if on and os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") != "1":
-                raise ValueError("Sanal izleyici Render'da kapali")
-            from daily_profit_lock_paper import control, load_settings
-            control("paper_on" if on else "paper_off")
-            if load_settings()["enabled"] != on:
-                raise ValueError("Sanal takip dogrulanamadi")
-            return True, "✅ SANAL takip " + ("acildi" if on else "kapatildi")
         if executor is None:
             raise ValueError("Gercek islem modulu bulunamadi")
         if on and os.getenv("CRASH_SHEETS_ALLOW_LIVE_ON", "0") != "1":
@@ -174,15 +160,6 @@ def _apply(key, raw, approval, executor):
             return False, "⚠️ Degisim dogrulanamadi: " + str(response)[:95]
         return True, ("✅ Sermaye oranli tutar " + ("AÇIK" if on else "KAPALI")
                       + " | mevcut tutar " + str(executor.position_usdt) + " USDT")
-    if key == "TARGET":
-        if text != "UYGULA":
-            raise ValueError("I sutununa UYGULA yazin")
-        pct = _decimal(raw, "0.5", 20)
-        from daily_profit_lock_paper import control, load_settings
-        control("paper_target:" + str(pct))
-        if Decimal(load_settings()["target_pct"]) != pct:
-            raise ValueError("Hedef ayari kaydedilemedi")
-        return True, "✅ %" + str(pct) + " sonraki Paris gunu"
     if key in KINDS:
         if executor is None:
             raise ValueError("Gercek islem modulu bulunamadi")
@@ -271,6 +248,10 @@ def sync_panel(sheet, tab, executor, logger=None):
          "values": [[row[0], row[1]] for row in target_rows]},
         {"range": prefix + f"G{start}:G{start + len(target_rows) - 1}",
          "values": [[row[2]] for row in target_rows]},
+        # Two removed virtual controls shortened the panel; erase only its
+        # two stale trailing read-only rows from the previous layout.
+        {"range": prefix + f"D{start + len(target_rows)}:G{start + len(target_rows) + 1}",
+         "values": [["", "", "", ""], ["", "", "", ""]]},
     ])
     sheet.values_batch_update({"valueInputOption": "RAW", "data": data})
     if not ready:
