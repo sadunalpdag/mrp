@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 PARIS = ZoneInfo("Europe/Paris")
 FILE_NAME = "crash_daily_performance.json"
 OBSERVER = "daily_profit_lock_paper.json"
+LIVE_OBSERVER = "crash_live_equity_observation.json"
 MAX_AGE_SECONDS = 3600
 KEEP_DAYS = 60
 HEADERS = [
@@ -52,23 +53,32 @@ def _percent(start, end):
 
 
 def _observer(directory, now):
-    try:
-        with (Path(directory) / OBSERVER).open(encoding="utf-8") as handle:
-            data = json.load(handle)
-        if not isinstance(data, dict) or data.get("mode") != "PAPER_ONLY":
-            return None
-        instant = datetime.fromisoformat(data["sampled_at"])
-        if instant.tzinfo is None:
-            return None
-        stamp = instant.timestamp()
-        if not 0 <= now - stamp <= MAX_AGE_SECONDS:
-            return None
-        equity = _decimal(data.get("last_equity"))
-        if equity is None:
-            return None
-        return instant.astimezone(PARIS), equity
-    except (OSError, ValueError, OverflowError, TypeError, KeyError):
-        return None
+    """Use the verified LIVE equity snapshot; legacy paper only if still enabled.
+
+    Never issues Binance calls. Old November rows remain persisted unmodified.
+    """
+    sources = [(LIVE_OBSERVER, "LIVE_VERIFIED")]
+    if os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1":
+        sources.append((OBSERVER, "PAPER_ONLY"))
+    for filename, mode in sources:
+        try:
+            with (Path(directory) / filename).open(encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict) or data.get("mode") != mode:
+                continue
+            instant = datetime.fromisoformat(data["sampled_at"])
+            if instant.tzinfo is None:
+                continue
+            stamp = instant.timestamp()
+            if not 0 <= now - stamp <= MAX_AGE_SECONDS:
+                continue
+            equity = _decimal(data.get("last_equity"))
+            if equity is None:
+                continue
+            return instant.astimezone(PARIS), equity, mode
+        except (OSError, ValueError, OverflowError, TypeError, KeyError):
+            continue
+    return None
 
 
 def _btc_price(tickers):
@@ -138,7 +148,7 @@ def update(directory, tickers, executor, now):
     found = _observer(directory, now)
     if found is None:
         return None
-    observed, equity = found
+    observed, equity, source = found
     today = observed.date().isoformat()
     path = Path(directory) / FILE_NAME
     days = _load(path)
@@ -151,10 +161,24 @@ def update(directory, tickers, executor, now):
         current = {
             "first_equity": str(equity), "peak": str(equity), "low": str(equity),
             "last_equity": str(equity), "first_at": stamp, "last_at": stamp,
-            "last_ts": instant,
+            "last_ts": instant, "source": source,
         }
         days[today] = current
         changed = True
+    # Do not silently mix paper and live equity definitions inside one day.
+    # A new live source may replace the same-day paper baseline only with
+    # a clear, explicitly identified source transition.
+    if current.get("source") not in (None, source) and source == "LIVE_VERIFIED":
+        current = {
+            "first_equity": str(equity), "peak": str(equity), "low": str(equity),
+            "last_equity": str(equity), "first_at": stamp, "last_at": stamp,
+            "last_ts": instant, "source": source,
+        }
+        days[today] = current
+        changed = True
+        just_created = True
+    elif current.get("source") not in (None, source):
+        return None
     new_observation = instant > float(current.get("last_ts", 0))
     if just_created or new_observation:
         if new_observation:
@@ -219,6 +243,9 @@ def update(directory, tickers, executor, now):
             datetime.fromisoformat(day["first_at"]).astimezone(PARIS).strftime("%d.%m %H:%M"),
             end.strftime("%d.%m %H:%M"), coverage,
             *(orders if orders is not None else ("VERİ YOK",) * 5),
-            "Gözlenen futures özsermayesi; transfer etkisi ayrıştırılmadı. Eksik saatler tahmin edilmedi.",
+            ("Canlı doğrulanmış Futures marjin bakiyesi - takip edilen USDT transferleri."
+             if day.get("source") == "LIVE_VERIFIED" else
+             "Eski sanal izleyici verisi; transfer etkisi ayrıştırılmadı.")
+            + " Eksik saatler tahmin edilmedi.",
         ])
     return rows
