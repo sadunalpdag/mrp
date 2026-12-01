@@ -23,6 +23,9 @@ class DailyPerformanceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        env = patch.dict("os.environ", {"DAILY_PROFIT_PAPER_ENABLED": "1"})
+        env.start()
+        self.addCleanup(env.stop)
 
     def sample(self, observed, equity, mode="PAPER_ONLY"):
         (self.root / perf.OBSERVER).write_text(json.dumps({
@@ -89,6 +92,30 @@ class DailyPerformanceTests(unittest.TestCase):
         self.sample(at, "1000", mode="LIVE")
         self.assertIsNone(self.tick(at, "100000"))
         self.assertFalse((self.root / perf.FILE_NAME).exists())
+
+    def test_live_snapshot_restores_december_without_paper_monitor(self):
+        from datetime import datetime
+        first = datetime(2026, 12, 1, 10, tzinfo=PARIS)
+        (self.root / perf.LIVE_OBSERVER).write_text(json.dumps({
+            "mode": "LIVE_VERIFIED", "sampled_at": first.isoformat(),
+            "last_equity": "1188.45"}), encoding="utf-8")
+        with patch.dict("os.environ", {"DAILY_PROFIT_PAPER_ENABLED": "0"}):
+            result = self.tick(first, "90000")
+            self.assertEqual(result[1][0], "2026-12-01")
+            self.assertEqual(result[1][1], 1188.45)
+            self.assertIn("Canlı", result[1][-1])
+            after = datetime(2026, 12, 1, 11, tzinfo=PARIS)
+            (self.root / perf.LIVE_OBSERVER).write_text(json.dumps({
+                "mode": "LIVE_VERIFIED", "sampled_at": after.isoformat(),
+                "last_equity": "1199.00"}), encoding="utf-8")
+            result = self.tick(after, "90500")
+            self.assertEqual(result[1][4], 10.55)
+
+    def test_stale_live_and_disabled_paper_cannot_fake_rows(self):
+        at = datetime(2026, 12, 1, 10, tzinfo=PARIS)
+        self.sample(at, "1200")
+        with patch.dict("os.environ", {"DAILY_PROFIT_PAPER_ENABLED": "0"}):
+            self.assertIsNone(self.tick(at, "90000"))
 
     def test_missing_btc_stays_unknown_until_paired_observation(self):
         first = timestamp(14, 10)
