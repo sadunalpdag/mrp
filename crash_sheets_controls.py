@@ -233,6 +233,10 @@ def sync_panel(sheet, tab, executor, logger=None):
             {"range": prefix + "I1", "values": [[HEADER[5]]]},
             {"range": prefix + f"F2:F{COUNT}", "values": [[""] for _ in ROWS]},
             {"range": prefix + f"I2:I{COUNT}", "values": [[""] for _ in ROWS]},
+            # The removed paper controls previously occupied two additional
+            # rows; clear their now-stale requested values and approvals.
+            {"range": prefix + f"F{COUNT+1}:F{COUNT+2}", "values": [[""], [""]]},
+            {"range": prefix + f"I{COUNT+1}:I{COUNT+2}", "values": [[""], [""]]},
         ])
     else:
         for row, success in clears:
