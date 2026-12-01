@@ -21,8 +21,6 @@ Ilk kurulumda eski onaylar guvenlik icin temizlenir.
 | Ayar | Deger | I sutununda onay |
 | --- | --- | --- |
 | Gercek otomatik alis | AÇIK / KAPALI | Acarken CANLI ONAY; kapatirken UYGULA |
-| Sanal gunluk kar takibi | AÇIK / KAPALI | UYGULA |
-| Gunluk kar hedefi (%) | 0.5-20; ornek 7 veya 7,5 | UYGULA; ertesi Paris gunu |
 | Gunluk giris limiti | 1-50 tam sayi | Artista RISK ONAY, azalista UYGULA |
 | Pozisyon USDT | 1-1000 islem degeri, teminat degil | Artista RISK ONAY, azalista UYGULA |
 | Eszamanli sembol | 1-50 | Artista RISK ONAY, azalista UYGULA |
@@ -38,8 +36,8 @@ Gercek alislari acmak icin I sutunundaki CANLI ONAY'a ek olarak Render
 CRASH_SHEETS_ALLOW_LIVE_ON=1 ayari gereklidir. Bu ayar varsayilan olarak
 kapalidir; tek basina botu acmaz. Kapatmak bu ek izne bagli degildir.
 
-Sanal gunluk kar % hedefi gercek pozisyon kapatmaz, TP koymaz, emir
-silmez. Gercek sabit kar-kilidi islemi ayrica calisir; sanal kontrol onu degistirmez.
+Eski sanal kâr izleme ve sanal hedef kontrolleri Bot Status'tan kaldirildi.
+Gercek sabit kar-kilidi ve canli döngü kontrolü ayri olarak devam eder.
 
 Read-only satirlar: bugunku kullanilan sayac (sifirlayarak limit atlamayi
 engellemek icin kilitli), 10x kaldirac, manuel TP acilis ayari ve gercek gunluk kar kapanisi.
@@ -58,7 +56,7 @@ alindigi eski pozisyon ve emirlerin Binance'de kapandigi dogrulandiginda
 yapilir. Bir Paris gununde birden fazla dongu yapilabilir. Tum dongulerde
 ayni katlama kullanilir; gece yarisi dongu sayacini sifirlamaz.
 
-Mevcut **Bot Status** sayfasinda D:I panelinin sonuna uc satir eklendi:
+Mevcut **Bot Status** sayfasinda D:I panelinin sonundaki üç canli satir kullanilir (sanal iki satir kaldirilmistir):
 - **CANLI sabit kar hedefi (USDT):** F hucreye yeni hedef, I hucreye
   **RISK ONAY**. Kapanis sirasinda hedef degistirilemez.
 - **CANLI sonraki hedef artis (%):** F hucreye yeni oran (0,5-20),
