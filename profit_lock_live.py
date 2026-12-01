@@ -189,6 +189,28 @@ class LiveProfitLock:
         self.ex.log("[PROFIT CYCLE RECURRING] initial target=%s pct=%s" %
                     (st["target"], str(pct)))
 
+    def _record_daily_equity(self, equity, instant):
+        """Publish already-validated live equity for read-only daily Sheets.
+
+        No new Binance requests; write errors never block real TP/BUY.
+        """
+        try:
+            from pathlib import Path
+            data_dir = Path(os.getenv("DATA_DIR", "/data"))
+            data_dir.mkdir(parents=True, exist_ok=True)
+            path = data_dir / "crash_live_equity_observation.json"
+            temp = path.with_suffix(".json.tmp")
+            payload = {"mode": "LIVE_VERIFIED", "sampled_at": instant.isoformat(),
+                       "last_equity": str(equity),
+                       "definition": "TOTAL_MARGIN_BALANCE_MINUS_VERIFIED_USDT_TRANSFERS"}
+            with temp.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
+        except (OSError, ValueError, TypeError) as exc:
+            self.ex.log("[CRASH DAILY EQUITY] recording unavailable: " + type(exc).__name__)
+
     def _sample(self, force_income=False):
         """Validated single-asset Binance equity, adjusted for cash transfers.
 
@@ -226,6 +248,7 @@ class LiveProfitLock:
         # On activation, import the already-published current fixed target.
         # No historical target reconstruction and no silent %1 substitution.
         if self.state is None:
+            self._record_daily_equity(raw, now)
             return raw, pct, raw * (D("1") + pct / 100), now
 
         st = self.state
@@ -239,6 +262,7 @@ class LiveProfitLock:
             st["cashflow_seen"] = []
             st["cashflow_total"] = "0"
             self._save(st)
+            self._record_daily_equity(raw, now)
             return raw, pct, target, now
         previous = int(st.get("cashflow_checked_ms") or 0)
         if previous < base or now_ms - previous > 6 * 24 * 3600 * 1000:
@@ -250,7 +274,9 @@ class LiveProfitLock:
             adjusted = raw - D(str(st.get("cashflow_total", "0")))
             if adjusted <= 0:
                 raise ValueError("INVALID_ADJUSTED_EQUITY")
-            return adjusted, pct, target, now
+            self._record_daily_equity(adjusted, now)
+            self._record_daily_equity(adjusted, now)
+        return adjusted, pct, target, now
         # Re-read five minutes to absorb late-arriving income records.
         start = max(base + 1, previous - 300000)
         rows = self.ex.broker.request("GET", "/fapi/v1/income",
