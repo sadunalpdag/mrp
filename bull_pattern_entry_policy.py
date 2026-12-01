@@ -7,7 +7,7 @@ import math
 import re
 from decimal import Decimal
 
-BULL_REAL_TRADING_ENABLED = 0
+BULL_REAL_TRADING_ENABLED = 1
 STRATEGY = "BULL_FLAG_15M_V1"
 FRESH_SECONDS = 120
 _SUBMITTER = None
