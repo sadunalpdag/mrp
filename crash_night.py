@@ -11,6 +11,7 @@ import queue
 import re
 import threading
 import time
+import bull_pattern_entry_policy as bull_entry
 from datetime import datetime
 from decimal import Decimal, ROUND_DOWN, ROUND_UP, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -374,7 +375,7 @@ class BinanceBroker:
 
     def buy(self, symbol, p, client_id):
         return self.request('POST', '/fapi/v1/order', dict(symbol=symbol, side='BUY', type='LIMIT',
-            timeInForce='GTC', quantity=p['quantity'], price=p['price'], newClientOrderId=client_id,
+            timeInForce='IOC' if p.get('entry_kind') == 'IOC' else 'GTC', quantity=p['quantity'], price=p['price'], newClientOrderId=client_id,
             newOrderRespType='RESULT', positionSide=p.get('position_side', 'BOTH')))
 
     def tp(self, symbol, qty, price, client_id, position_side="BOTH"):
@@ -1544,11 +1545,27 @@ class NightExecutor:
         except queue.Full:
             self.entry_skip(symbol, 'QUEUE_FULL')
 
+    def submit_bull(self, record):
+        """New Bull candidates share the single existing account entry queue."""
+        if not bull_entry.enabled() or bull_entry.fraction(record, self.clock()) is None:
+            return False
+        if not self.enabled.is_set():
+            return False
+        receipt = self.deliver(f"🚩 BULL FLAG OTOMATİK ADAY | {record['symbol']}\n"
+                               f"15m | {record['initial_status']} | Position: {record['initial_position']}")
+        if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+            return False
+        if bull_entry.fraction(record, self.clock()) is None:
+            return False
+        self.submit(dict(record, bull_notification_delivered=True), record["created_at"])
+        return True
+
     def enter(self, record, observed_at):
         from crash_policy import supported_symbol
         from crash_failure_shadow import entry_block_reason, position_fraction, SIZING_VERSION
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
+        is_bull = record.get('strategy') == bull_entry.STRATEGY
         reason = (
             'PROFIT_TARGET_LOCK' if self.profit_lock.entries_blocked() else
             'PROFIT_CLOSING_SYMBOL' if symbol in self.profit_lock.closing_symbols() else
@@ -1562,9 +1579,10 @@ class NightExecutor:
             'SIGNAL_EXPIRED' if not 0 <= now-observed_at <= 120 or observed_at < self.started else
             'SIGNAL_CANDIDATE_EXPIRED' if isinstance(record.get('created_at'), (int, float))
                 and not 0 <= now-record['created_at'] <= 120 else
-            'V2_NOT_APPROVED' if record.get('v2_status') != 'STRONG_V2'
-                or record.get('v2_sent') is not True else
-            'TRACKING_INACTIVE' if record.get('tracking_status') not in ('WAIT_ENTRY', 'OPEN') else
+            'BULL_DISABLED_OR_INVALID' if is_bull and (not bull_entry.enabled() or record.get('bull_notification_delivered') is not True or bull_entry.fraction(record, now) is None) else
+            'V2_NOT_APPROVED' if not is_bull and (record.get('v2_status') != 'STRONG_V2'
+                or record.get('v2_sent') is not True) else
+            'TRACKING_INACTIVE' if not is_bull and record.get('tracking_status') not in ('WAIT_ENTRY', 'OPEN') else
             'DUPLICATE_SIGNAL' if sid in self.state['orders'] else None)
         if reason:
             self.entry_skip(symbol, reason)
@@ -1572,8 +1590,8 @@ class NightExecutor:
         # Four concurrent risk flags or incomplete/old assessment fail closed.
         # 0/1 full, 2 half, 3 thirty percent; existing orders stay unchanged.
         # This is an entry-only decision. Existing orders/TPs are untouched.
-        risk_block = entry_block_reason(record)
-        fraction = position_fraction(record)
+        risk_block = None if is_bull else entry_block_reason(record)
+        fraction = bull_entry.fraction(record, now) if is_bull else position_fraction(record)
         if risk_block or fraction is None or fraction <= 0:
             self.log(f'[CRASH RISK ENTRY SKIP] {symbol}: {risk_block or "INVALID_RISK_FRACTION"}')
             self.entry_skip(symbol, risk_block if risk_block in ('NEW_LOWS_4H_BLOCKED', 'NEW_LOWS_4H_MISSING')
@@ -1586,9 +1604,9 @@ class NightExecutor:
         if self._auto_sizing_on():
             target_usdt = max(D('1'), target_usdt.quantize(
                 D('1'), rounding=ROUND_UP))
-        flags = record['failure_shadow']['flags']
-        risk_count = sum(flags.values())
-        tp_pct = D('0.005') if risk_count in (2, 3) else D('0.01')
+        flags = {} if is_bull else record['failure_shadow']['flags']
+        risk_count = None if is_bull else sum(flags.values())
+        tp_pct = D('0.01') if is_bull else D('0.005') if risk_count in (2, 3) else D('0.01')
         if self.daily_count() >= self.max_daily:
             self.entry_skip(symbol, 'DAILY_LIMIT')
             return
@@ -1596,8 +1614,23 @@ class NightExecutor:
             self.entry_skip(symbol, 'EXISTING_ORDER')
             return
         try:
-            p = plan(record, self.broker.info(symbol), target_usdt, tp_pct=tp_pct)
-            position_side = self.broker.preflight(symbol)
+            info = self.broker.info(symbol)
+            if is_bull:
+                position_side = self.broker.preflight(symbol)
+                quote = self.broker.request('GET', '/fapi/v1/ticker/bookTicker', {'symbol': symbol}, signed=False)
+                if not isinstance(quote, dict) or quote.get('symbol') != symbol:
+                    raise ValueError('BULL_QUOTE_INVALID')
+                tick_size = next(f['tickSize'] for f in info['filters'] if f.get('filterType') == 'PRICE_FILTER')
+                best_ask = D(str(quote.get('askPrice')))
+                if not best_ask.is_finite() or best_ask <= 0:
+                    raise ValueError('BULL_QUOTE_INVALID')
+                limit_price = rounded(best_ask, tick_size, True)
+                p = plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
+                p['entry_kind'] = 'IOC'
+                p['bull_tp_tick_size'] = str(tick_size)
+            else:
+                p = plan(record, info, target_usdt, tp_pct=tp_pct)
+                position_side = self.broker.preflight(symbol)
             p['position_side'] = position_side if position_side in ('BOTH', 'LONG') else 'BOTH'
         except Exception as error:
             # A full capacity gate is not a fault; do not quarantine a coin.
@@ -1611,7 +1644,7 @@ class NightExecutor:
                 # existing limit rejection or protection of live orders.
                 try:
                     callback = getattr(self, 'capacity_virtual_callback', None)
-                    if callable(callback):
+                    if callable(callback) and not is_bull:
                         callback(record, capacity_reason, p, target_usdt, tp_pct)
                 except Exception as shadow_error:
                     self.log('[CRASH CAPACITY PAPER ERR] ' +
@@ -1660,30 +1693,36 @@ class NightExecutor:
         if (not self.enabled.is_set() or not 0 <= now-observed_at <= 120
                 or (isinstance(record.get('created_at'), (int, float))
                     and not 0 <= now-record['created_at'] <= 120)
-                or entry_block_reason(record) is not None
-                or position_fraction(record) != fraction):
+                or (is_bull and (not bull_entry.enabled() or bull_entry.fraction(record, now) != fraction))
+                or (not is_bull and (entry_block_reason(record) is not None
+                    or position_fraction(record) != fraction))):
             self.entry_skip(symbol, 'SIGNAL_EXPIRED_AFTER_PREFLIGHT'
                             if not 0 <= now-observed_at <= 120 else
                             'PRECHECK_CHANGED')
             return
         cid = 'cbn'+hashlib.sha256(sid.encode()).hexdigest()[:24]
         order = dict(symbol=symbol, day=day(now), phase='ENTRY_UNKNOWN',
-                     entry_kind='GTC', submitted_at=now, entry_id=cid+'e',
-                     tp_id=cid+'t', risk_sizing_version=SIZING_VERSION,
-                     risk_flags={k: flags[k] for k in ("weak_volume", "falling_rsi_ema", "repeat_lower_entry", "low_atr_15m")},
-                     risk_flag_count=risk_count, risk_position_fraction=fraction,
+                     entry_kind=p.pop('entry_kind', 'GTC'), submitted_at=now, entry_id=cid+'e',
+                     tp_id=cid+'t', risk_sizing_version=bull_entry.STRATEGY if is_bull else SIZING_VERSION,
+                     risk_flags={} if is_bull else {k: flags[k] for k in ("weak_volume", "falling_rsi_ema", "repeat_lower_entry", "low_atr_15m")},
+                     risk_flag_count=risk_count, risk_position_fraction=float(fraction),
                      risk_configured_usdt=str(configured_usdt),
                      risk_target_usdt=str(target_usdt),
-                     risk_tp_pct=str(tp_pct), risk_tp_policy_version='risk_tier_tp_v2_four_flags',
+                     risk_tp_pct=str(tp_pct), risk_tp_policy_version='bull_flag_tp_1pct' if is_bull else 'risk_tier_tp_v2_four_flags',
                      risk_effective_notional_usdt=str(D(p['quantity'])*D(p['price'])), **p)
+        if is_bull:
+            order.update(strategy=bull_entry.STRATEGY, initial_status=record['initial_status'],
+                         initial_position=record['initial_position'])
+            p['entry_kind'] = 'IOC'
         self.state['orders'][sid] = order
         self.save()  # Persist before POST; unknown responses are never blindly retried.
-        self.log(f'[CRASH RISK SIZING] {symbol}; flags={risk_count}/4; '
+        self.log(f'[{"BULL" if is_bull else "CRASH"} RISK SIZING] {symbol}; flags={"n/a" if is_bull else str(risk_count)+"/4"}; '
                  f'fraction={fraction}; base_usdt={configured_usdt}; '
                  f'target_usdt={target_usdt}; tp_pct={tp_pct}; tp_price={p["tp"]}; '
                  f'quantity={p["quantity"]}; '
                  f'estimated_notional_usdt={order["risk_effective_notional_usdt"]}')
-        if self.profit_lock.entries_blocked() or not self.enabled.is_set():
+        if (self.profit_lock.entries_blocked() or not self.enabled.is_set()
+                or (is_bull and (not bull_entry.enabled() or bull_entry.fraction(record, self.clock()) is None))):
             order['phase'] = 'NO_FILL'
             self.save()
             return
@@ -1814,13 +1853,14 @@ class NightExecutor:
                 order.pop('entry_missing_first_seen_at', None)
                 status = entry.get('status')
                 qty = D(entry['executedQty'])
-                if order.get('entry_kind') == 'GTC' and status in ('NEW', 'PARTIALLY_FILLED'):
+                if order.get('entry_kind') in ('GTC', 'IOC') and status in ('NEW', 'PARTIALLY_FILLED'):
                     created = D(str(entry.get('time', 0))) / 1000 or D(str(order.get('submitted_at', self.clock())))
-                    expired = check_expiry and D(str(self.clock())) - created >= ENTRY_TTL_SECONDS
+                    entry_ttl = 120 if order.get('entry_kind') == 'IOC' else ENTRY_TTL_SECONDS
+                    expired = check_expiry and D(str(self.clock())) - created >= entry_ttl
                     if qty == 0 and not expired:
                         if not order.get('pending_notified'):
                             order['pending_notified'] = True
-                            self.alert(f'⏳ ALIŞ LİMİTİ BEKLİYOR | {symbol}\nGTC limit: {order["price"]} | Miktar: {order["quantity"]}\nFiyat limite veya altına gelince gerçekleşebilir. Henüz dolum yok.')
+                            self.alert(f'⏳ ALIŞ LİMİTİ BEKLİYOR | {symbol}\n{order.get("entry_kind", "GTC")} limit: {order["price"]} | Miktar: {order["quantity"]}\nFiyat limite veya altına gelince gerçekleşebilir. Henüz dolum yok.')
                         return
                     # Stop the unfilled remainder before protecting the final filled quantity.
                     # Query after cancellation even when the DELETE response is uncertain.
@@ -1839,12 +1879,20 @@ class NightExecutor:
                 if qty == 0:
                     order['phase'] = 'NO_FILL'
                     self.save()
-                    reason = '8 saat doldu; bekleyen alış iptal edildi.' if order.get('expiry_cancel_requested') else 'Giriş emri dolmadan kapandı.'
+                    reason = (('2 dakika doldu; IOC alış iptal edildi.' if order.get('entry_kind') == 'IOC' else '8 saat doldu; bekleyen alış iptal edildi.') if order.get('expiry_cancel_requested') else 'Giriş emri dolmadan kapandı.')
                     self.alert(f'ℹ️ OTOMATİK İŞLEM | {symbol}\n{reason} Açık giriş emri bırakılmadı. Günlük hak kullanıldı.')
                     return
                 if qty < 0 or qty > D(order['quantity']):
                     raise ValueError('INVALID_FILLED_QUANTITY')
                 order['filled_qty'] = str(qty)
+                if order.get('strategy') == bull_entry.STRATEGY:
+                    # Fill-based +1% TP; never lower protection on invalid fill data.
+                    try:
+                        avg = D(str(entry.get('avgPrice')))
+                        if avg.is_finite() and 0 < avg <= D(order['price']):
+                            order['tp'] = str(rounded(avg * D('1.01'), order['bull_tp_tick_size'], True))
+                    except (ValueError, ArithmeticError, TypeError, KeyError):
+                        pass
                 # Report-only metadata: the exchange timestamp, not the
                 # submission date, identifies the real fill day.
                 if not order.get('entry_filled_at'):
@@ -2224,6 +2272,8 @@ class NightExecutor:
     def start(self):
         if self.thread and self.thread.is_alive():
             return
+        if bull_entry.enabled():
+            bull_entry.set_submitter(self.submit_bull)
         if isinstance(self.broker, BinanceBroker):
             try:
                 import websocket
