@@ -275,8 +275,7 @@ class LiveProfitLock:
             if adjusted <= 0:
                 raise ValueError("INVALID_ADJUSTED_EQUITY")
             self._record_daily_equity(adjusted, now)
-            self._record_daily_equity(adjusted, now)
-        return adjusted, pct, target, now
+            return adjusted, pct, target, now
         # Re-read five minutes to absorb late-arriving income records.
         start = max(base + 1, previous - 300000)
         rows = self.ex.broker.request("GET", "/fapi/v1/income",
@@ -315,6 +314,7 @@ class LiveProfitLock:
         adjusted = raw - total
         if adjusted <= 0:
             raise ValueError("INVALID_ADJUSTED_EQUITY")
+        self._record_daily_equity(adjusted, now)
         return adjusted, pct, target, now
 
     def _positions(self):
