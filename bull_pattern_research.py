@@ -1,4 +1,4 @@
-"""Bull Flag + Bull Pennant research only; no broker/order imports."""
+"""Bull Flag + Bull Pennant paper research; optional new-signal notification hook."""
 import gzip
 import hashlib
 import json
@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import bull_flag_paper as legacy
+import bull_pattern_entry_policy as bull_entry
 
 LOG = logging.getLogger("bull_pattern_research")
 FRAMES = ("15m", "1h", "4h", "1d")
@@ -259,6 +260,7 @@ def step():
                 data=legacy._api("/public/detectors/patterns",
                     {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
                      "type":"bull-flag,bull-pennant"})
+                observed_at = time.time()
                 if data.get("kind")!="patterns" or data.get("timeframe")!=tf:
                     raise ValueError("INVALID_COINBEACON_BOARD")
                 items=data.get("items",[])
@@ -310,11 +312,17 @@ def step():
                              "candles_8h":[],"candles_24h":[],"mode":"PAPER_ONLY"}
                     obj={"entry":None,"entry_ms":None,"target":None,"payload":payload}
                     _paper_open(obj, sym, status, now)
-                    db.execute("INSERT OR IGNORE INTO patterns(id,symbol,tf,kind,first_ms,last_ms,status,entry,entry_ms,target,payload)"
+                    inserted = db.execute("INSERT OR IGNORE INTO patterns(id,symbol,tf,kind,first_ms,last_ms,status,entry,entry_ms,target,payload)"
                         " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (ident,sym,tf,kind,now,now,status,obj["entry"],obj["entry_ms"],
                          obj["target"],json.dumps(payload,separators=(",",":"))))
                     db.commit();fresh+=1
+                    # Only a successfully persisted, never-before-seen formation.
+                    if inserted.rowcount == 1 and bull_entry.enabled():
+                        try:
+                            bull_entry.offer(bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
+                        except Exception as exc:
+                            LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
                     print("[BULL PATTERN NEW] %s %s %s saved=%s" % (sym,tf,kind,ident),flush=True)
                     legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
                         "Durum: %s | Konum: %s\nAlt: %s | Üst: %s" %
