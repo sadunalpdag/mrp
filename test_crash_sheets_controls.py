@@ -83,24 +83,12 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(ctrl._apply("PROFIT_PCT", "1,5", "UYGULA", executor)[0])
         self.assertEqual(executor.calls[-1], "profit_pct:1.5")
 
-    def test_first_paris_day_has_no_fabricated_fixed_target(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-                "DATA_DIR": directory, "DAILY_PROFIT_PAPER_TARGET_PCT": "5"}):
-            root = Path(directory)
-            (root / "daily_profit_lock_paper_settings.json").write_text(
-                json.dumps({"enabled": True, "target_pct": "7"}), encoding="utf8")
-            (root / "daily_profit_lock_paper.json").write_text(json.dumps({
-                "mode": "PAPER_ONLY", "all_time_peak": "1040",
-                "last_equity": "990", "target": None,
-                "sampled_at": "2026-11-12T20:00:00+00:00",
-            }), encoding="utf8")
-            values = {row[0]: row[1] for row in ctrl.paper_target_rows()}
-            self.assertEqual(values["Bugunun sabit hedefi"], "ILK 00:00 BEKLENIYOR")
-            self.assertEqual(values["Hedefe kalan"], "—")
-            self.assertEqual(values["Yarinin tahmini hedefi"], "1,112.80 USDT")
+    def test_obsolete_paper_controls_removed(self):
+        keys = [key for key, _, _, _ in ctrl.ROWS]
+        self.assertNotIn("PAPER", keys)
+        self.assertNotIn("TARGET", keys)
+        with self.assertRaisesRegex(ValueError, "sadece okunur"):
+            ctrl._apply("TARGET", "7.5", "UYGULA", FakeExecutor())
 
     def test_separate_readonly_target_rows_never_touch_user_confirmation(self):
         tab = SimpleNamespace(id=7, title="Bot Status", col_count=9,
@@ -112,9 +100,9 @@ class PanelTests(unittest.TestCase):
                 ctrl, "paper_target_rows", return_value=[["Title", "Amount", "Explanation"]]):
             ctrl.sync_panel(sheet, tab, FakeExecutor())
         ranges = {record["range"] for record in sheet.values_batch_update.call_args.args[0]["data"]}
-        self.assertIn("'Bot Status'!D17:E17", ranges)
-        self.assertIn("'Bot Status'!G17:G17", ranges)
-        self.assertFalse(any("F17" in r or "I17" in r for r in ranges))
+        self.assertIn(f"'Bot Status'!D{ctrl.COUNT + 1}:E{ctrl.COUNT + 1}", ranges)
+        self.assertIn(f"'Bot Status'!G{ctrl.COUNT + 1}:G{ctrl.COUNT + 1}", ranges)
+        self.assertFalse(any(f"F{ctrl.COUNT+1}" in r or f"I{ctrl.COUNT+1}" in r for r in ranges))
 
     def test_first_sync_discards_stale_approvals_without_executing(self):
         tab = SimpleNamespace(id=7, title="Bot Status", col_count=2,
@@ -135,9 +123,11 @@ class PanelTests(unittest.TestCase):
         cells = [list(ctrl.HEADER)] + [[label, "old", "", description, "", ""]
                      for _, label, description, _ in ctrl.ROWS]
         # One desired value without confirmation must not run.
-        cells[3][2] = "7"
-        cells[4][2] = "15"
-        cells[4][5] = "UYGULA"
+        daily_row = next(i for i, (key, _, _, _) in enumerate(ctrl.ROWS, 1)
+                         if key == "DAILY")
+        cells[daily_row-1][2] = "7"
+        cells[daily_row][2] = "15"
+        cells[daily_row][5] = "UYGULA"
         tab = SimpleNamespace(id=7, title="Bot Status", col_count=9,
                               get=Mock(return_value=cells))
         sheet = SimpleNamespace(batch_update=Mock(), values_batch_update=Mock())
@@ -148,10 +138,10 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(executor.calls, ["limit:15"])
         data = sheet.values_batch_update.call_args.args[0]["data"]
         cleared = {d["range"] for d in data}
-        self.assertIn("'Bot Status'!I5", cleared)
-        self.assertIn("'Bot Status'!F5", cleared)
-        self.assertNotIn("'Bot Status'!F4", cleared)
-        self.assertNotIn("'Bot Status'!I4", cleared)
+        self.assertIn(f"'Bot Status'!I{daily_row+1}", cleared)
+        self.assertIn(f"'Bot Status'!F{daily_row+1}", cleared)
+        self.assertNotIn(f"'Bot Status'!F{daily_row}", cleared)
+        self.assertNotIn(f"'Bot Status'!I{daily_row}", cleared)
 
     def test_sheets_amount_is_read_only_even_with_approval(self):
         executor = FakeExecutor()
@@ -203,16 +193,6 @@ class PanelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bulunamadi"):
             ctrl._apply("LIVE", "KAPALI", "UYGULA", None)
 
-    def test_paper_target_updates_persisted_settings_only(self):
-        settings = {"enabled": True, "target_pct": "5"}
-        def control(action):
-            if action.startswith("paper_target:"):
-                settings["target_pct"] = action.split(":")[1]
-        import sys
-        fake = SimpleNamespace(control=control, load_settings=lambda: settings)
-        with patch.dict(sys.modules, {"daily_profit_lock_paper": fake}):
-            self.assertTrue(ctrl._apply("TARGET", "7,5%", "UYGULA", None)[0])
-        self.assertEqual(settings["target_pct"], "7.5")
 
 
 if __name__ == "__main__":
