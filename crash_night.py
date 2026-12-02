@@ -1547,12 +1547,13 @@ class NightExecutor:
 
     def submit_bull(self, record):
         """New Bull candidates share the single existing account entry queue."""
-        if not bull_entry.enabled() or bull_entry.fraction(record, self.clock()) is None:
+        if not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None:
             return False
         if not self.enabled.is_set():
             return False
-        receipt = self.deliver(f"🚩 BULL FLAG OTOMATİK ADAY | {record['symbol']}\n"
-                               f"15m | {record['initial_status']} | Position: {record['initial_position']}")
+        label = "MORNING STAR" if record["strategy"] == bull_entry.MORNING_STAR_STRATEGY else "BULL FLAG"
+        receipt = self.deliver(f"🚩 {label} OTOMATİK ADAY | {record['symbol']}\n"
+                               f"{record['tf']} | {record['initial_status']} | Position: {record['initial_position']}")
         if not isinstance(receipt, dict) or receipt.get("ok") is not True:
             return False
         if bull_entry.fraction(record, self.clock()) is None:
@@ -1565,7 +1566,7 @@ class NightExecutor:
         from crash_failure_shadow import entry_block_reason, position_fraction, SIZING_VERSION
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
-        is_bull = record.get('strategy') == bull_entry.STRATEGY
+        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY)
         reason = (
             'PROFIT_TARGET_LOCK' if self.profit_lock.entries_blocked() else
             'PROFIT_CLOSING_SYMBOL' if symbol in self.profit_lock.closing_symbols() else
@@ -1579,7 +1580,7 @@ class NightExecutor:
             'SIGNAL_EXPIRED' if not 0 <= now-observed_at <= 120 or observed_at < self.started else
             'SIGNAL_CANDIDATE_EXPIRED' if isinstance(record.get('created_at'), (int, float))
                 and not 0 <= now-record['created_at'] <= 120 else
-            'BULL_DISABLED_OR_INVALID' if is_bull and (not bull_entry.enabled() or record.get('bull_notification_delivered') is not True or bull_entry.fraction(record, now) is None) else
+            'BULL_DISABLED_OR_INVALID' if is_bull and (not bull_entry.strategy_enabled(record) or record.get('bull_notification_delivered') is not True or bull_entry.fraction(record, now) is None) else
             'V2_NOT_APPROVED' if not is_bull and (record.get('v2_status') != 'STRONG_V2'
                 or record.get('v2_sent') is not True) else
             'TRACKING_INACTIVE' if not is_bull and record.get('tracking_status') not in ('WAIT_ENTRY', 'OPEN') else
@@ -1693,7 +1694,7 @@ class NightExecutor:
         if (not self.enabled.is_set() or not 0 <= now-observed_at <= 120
                 or (isinstance(record.get('created_at'), (int, float))
                     and not 0 <= now-record['created_at'] <= 120)
-                or (is_bull and (not bull_entry.enabled() or bull_entry.fraction(record, now) != fraction))
+                or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, now) != fraction))
                 or (not is_bull and (entry_block_reason(record) is not None
                     or position_fraction(record) != fraction))):
             self.entry_skip(symbol, 'SIGNAL_EXPIRED_AFTER_PREFLIGHT'
@@ -1703,15 +1704,17 @@ class NightExecutor:
         cid = 'cbn'+hashlib.sha256(sid.encode()).hexdigest()[:24]
         order = dict(symbol=symbol, day=day(now), phase='ENTRY_UNKNOWN',
                      entry_kind=p.pop('entry_kind', 'GTC'), submitted_at=now, entry_id=cid+'e',
-                     tp_id=cid+'t', risk_sizing_version=bull_entry.STRATEGY if is_bull else SIZING_VERSION,
+                     tp_id=cid+'t', risk_sizing_version=record['strategy'] if is_bull else SIZING_VERSION,
                      risk_flags={} if is_bull else {k: flags[k] for k in ("weak_volume", "falling_rsi_ema", "repeat_lower_entry", "low_atr_15m")},
                      risk_flag_count=risk_count, risk_position_fraction=float(fraction),
                      risk_configured_usdt=str(configured_usdt),
                      risk_target_usdt=str(target_usdt),
-                     risk_tp_pct=str(tp_pct), risk_tp_policy_version='bull_flag_tp_1pct' if is_bull else 'risk_tier_tp_v2_four_flags',
+                     risk_tp_pct=str(tp_pct), risk_tp_policy_version=('morning_star_tp_1pct' if record.get('strategy') == bull_entry.MORNING_STAR_STRATEGY else 'bull_flag_tp_1pct') if is_bull else 'risk_tier_tp_v2_four_flags',
                      risk_effective_notional_usdt=str(D(p['quantity'])*D(p['price'])), **p)
+        if not is_bull:
+            order['initial_status'] = record.get('v2_status')
         if is_bull:
-            order.update(strategy=bull_entry.STRATEGY, initial_status=record['initial_status'],
+            order.update(strategy=record['strategy'], initial_status=record['initial_status'],
                          initial_position=record['initial_position'])
             p['entry_kind'] = 'IOC'
         self.state['orders'][sid] = order
@@ -1722,7 +1725,7 @@ class NightExecutor:
                  f'quantity={p["quantity"]}; '
                  f'estimated_notional_usdt={order["risk_effective_notional_usdt"]}')
         if (self.profit_lock.entries_blocked() or not self.enabled.is_set()
-                or (is_bull and (not bull_entry.enabled() or bull_entry.fraction(record, self.clock()) is None))):
+                or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))):
             order['phase'] = 'NO_FILL'
             self.save()
             return
@@ -1885,7 +1888,13 @@ class NightExecutor:
                 if qty < 0 or qty > D(order['quantity']):
                     raise ValueError('INVALID_FILLED_QUANTITY')
                 order['filled_qty'] = str(qty)
-                if order.get('strategy') == bull_entry.STRATEGY:
+                try:
+                    avg = D(str(entry.get('avgPrice')))
+                    if avg.is_finite() and avg > 0:
+                        order['entry_avg_price'] = str(avg)
+                except (ValueError, ArithmeticError, TypeError):
+                    pass
+                if order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
                         avg = D(str(entry.get('avgPrice')))
@@ -1919,6 +1928,12 @@ class NightExecutor:
                     raise ValueError('TP_PROPERTIES_NOT_CONFIRMED')
                 if tp.get('status') == 'FILLED':
                     order['phase'] = 'DONE'
+                    try:
+                        avg = D(str(tp.get('avgPrice')))
+                        if avg.is_finite() and avg > 0:
+                            order['tp_avg_price'] = str(avg)
+                    except (ValueError, ArithmeticError, TypeError):
+                        pass
                     # Report-only TP completion timestamp; no order logic change.
                     if not order.get('tp_filled_at'):
                         try:
@@ -2272,7 +2287,7 @@ class NightExecutor:
     def start(self):
         if self.thread and self.thread.is_alive():
             return
-        if bull_entry.enabled():
+        if bull_entry.any_enabled():
             bull_entry.set_submitter(self.submit_bull)
         if isinstance(self.broker, BinanceBroker):
             try:
