@@ -35,3 +35,15 @@ Başarısız dosya parçaları tekrar denenir. Tüm parçalar gönderilmeden gü
 - R2 özel indirme bağlantısı 7 gün geçerli. Bağlantıyı gören kişi süre içinde dosyayı açabilir.
 - Loglar: CRASH REPORT R2 uploaded, CRASH REPORT daily cloud link sent, CRASH REPORT PARTS READY, CRASH REPORT PART SENT.
 - Yeni kod, önceden yalnız metin özeti ile tamamlandı sayılmış eski raporları kendiliğinden tekrar göndermez.
+
+### Supertrend araştırma alanı
+
+`observations/*.jsonl` içindeki `history_5d` olaylarında (signal ve entry)
+`supertrend_15m` alanı bulunur. ATR10 (Wilder/RMA), çarpan 3; yalnız olay
+anından önceki 480 ardışık kapanmış 15m mum kullanılır. Yön, önceki yön,
+son mumdaki dönüş, son dönüş zamanı, dönüşten beri mum sayısı, Supertrend
+seviyesi, ATR ve kapanışa göre yüzde uzaklık kaydedilir. Eksik mum varsa
+`INCOMPLETE_HISTORY` yazılır; tahmini mum eklenmez. Mevcut veri kaynağı
+bilgisi aynı olayda `data_sources` alanında korunur. Bu yalnız arşiv
+bilgisidir; V2 filtrelerine, gerçek/sanal emirlere veya API bütçesine etkisi
+yoktur ve ayrı bir R2 yükleme işlemi başlatmaz.

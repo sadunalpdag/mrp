@@ -263,6 +263,14 @@ class HistoryCollector:
             event = self.collect(job, scheduled_at=now)
             # Use fetch day so the upcoming ZIP includes late/retried downloads.
             if job['phase'] != 'warmup':
+                # Archive-only enrichment: failure cannot change the history
+                # cache, retry policy, V2 acceptance, or any order decision.
+                try:
+                    from crash_supertrend import snapshot
+                    event['supertrend_15m'] = snapshot(
+                        event['closed_15m_ohlcv'], job['as_of'])
+                except Exception:
+                    event['supertrend_15m'] = {'status': 'CALCULATION_ERROR'}
                 self.emit(event, time.time())
             with self.lock:
                 if event['complete'] and not any(event['data_sources'].get(src,0) for src in ('BYBIT_LINEAR','COINBASE_SPOT','OKX_SWAP')):
