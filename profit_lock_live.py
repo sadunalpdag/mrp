@@ -710,6 +710,7 @@ class LiveProfitLock:
                             order.get("phase") in ("PROTECTED", "TP_UNKNOWN")):
                         order["phase"] = "CLOSED_EXTERNALLY"
                         order["close_verification"] = "PROFIT_ONE_SHOT_LIVE_FLAT"
+                        order["flat_confirmed_at"] = self.ex.clock()
                 self.ex.save()
         if all_done:
             if st.get("phase") != "DONE_DAY":
