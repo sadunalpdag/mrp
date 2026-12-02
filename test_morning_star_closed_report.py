@@ -1,0 +1,70 @@
+import unittest
+from unittest.mock import patch
+from decimal import Decimal
+import sys
+import types
+
+import bull_pattern_entry_policy as policy
+from closed_trades_report import build_rows, HEADERS
+
+
+class MorningStarTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1800000000
+        self.record = policy.morning_candidate("a"*24, "BTCUSDT", "1h",
+                                               "Morning Star", self.now, self.now-3600)
+        self.stub = types.ModuleType("crash_policy")
+        self.stub.supported_symbol = lambda s: s == "BTCUSDT"
+
+    def test_confirmed_1h_and_fresh_only(self):
+        with patch.dict(sys.modules, {"crash_policy": self.stub}):
+            self.assertEqual(policy.fraction(self.record, self.now), Decimal("1"))
+            for changes in ({"tf": "15m"}, {"pattern": "Hammer"}, {"initial_status": "forming"},
+                            {"anchor_at": self.now-4501}, {"created_at": self.now-121}):
+                self.assertIsNone(policy.fraction(dict(self.record, **changes), self.now))
+
+    def test_disabled_never_calls_submitter(self):
+        calls = []
+        with patch.object(policy, "MORNING_STAR_REAL_TRADING_ENABLED", 0):
+            with patch.object(policy, "_SUBMITTER", lambda rec: calls.append(rec)):
+                self.assertFalse(policy.offer(self.record, self.now))
+        self.assertEqual(calls, [])
+
+    def test_bull_switch_independent(self):
+        bull = policy.new_candidate("a"*32, "BTCUSDT", "bull-flag", "15m", "near", .8, self.now)
+        with patch.object(policy, "BULL_REAL_TRADING_ENABLED", 1), patch.object(policy, "MORNING_STAR_REAL_TRADING_ENABLED", 0):
+            self.assertTrue(policy.strategy_enabled(bull))
+            self.assertFalse(policy.strategy_enabled(self.record))
+            with patch.dict(sys.modules, {"crash_policy": self.stub}):
+                self.assertEqual(policy.fraction(bull, self.now), Decimal("1"))
+
+
+class ClosedReportTests(unittest.TestCase):
+    def test_tp_fixed_external_and_unfilled(self):
+        base = dict(symbol="BTCUSDT", filled_qty="1", entry_filled_at=1800000000,
+                    risk_tp_pct="0.01", tp="101", entry_avg_price="100",
+                    strategy=policy.MORNING_STAR_STRATEGY, initial_status="confirmed")
+        orders = {
+            "tp": dict(base, phase="DONE", tp_filled_at=1800007200, tp_avg_price="101"),
+            "fixed": dict(base, phase="CLOSED_EXTERNALLY", flat_confirmed_at=1800003600,
+                          close_verification="PROFIT_ONE_SHOT_LIVE_FLAT"),
+            "external": dict(base, phase="CLOSED_EXTERNALLY", close_verification="LIVE_POSITION_ZERO_NO_OPEN_ORDERS"),
+            "open": dict(base, phase="PROTECTED"),
+            "none": dict(base, phase="NO_FILL"),
+            "unfilled": dict(base, phase="CLOSED_EXTERNALLY", filled_qty="0"),
+        }
+        rows = build_rows(orders)
+        self.assertEqual(rows[0], HEADERS)
+        by_id = {r[0]: dict(zip(HEADERS, r)) for r in rows[1:]}
+        self.assertEqual(set(by_id), {"tp", "fixed", "external"})
+        self.assertEqual(by_id["tp"]["TP süresi (saat)"], 2)
+        self.assertEqual(by_id["tp"]["TP hedef %"], 1)
+        self.assertEqual(by_id["tp"]["Strateji"], "Morning Star")
+        self.assertEqual(by_id["fixed"]["Kapanış süresi (saat)"], 1)
+        self.assertEqual(by_id["fixed"]["TP süresi (saat)"], "")
+        self.assertIn("Sabit kâr", by_id["fixed"]["Kapanış nedeni"])
+        self.assertEqual(by_id["external"]["Kapanış süresi (saat)"], "")
+
+
+if __name__ == "__main__":
+    unittest.main()
