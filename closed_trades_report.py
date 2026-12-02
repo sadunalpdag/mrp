@@ -90,8 +90,16 @@ def build_rows(orders):
 
 def merge_history(rows, old_rows):
     """Merge by trade ID, migrating the previous closed-only header in place."""
-    if old_rows and old_rows[0] not in (HEADERS, HEADERS[:-1]):
-        raise ValueError("CLOSED_REPORT_HEADER_MISMATCH")
+    # gspread can return a blank row (or padded blank cells) for a new tab.
+    # Treat a wholly empty sheet as new, but do not overwrite unknown data.
+    if old_rows and not any(str(value).strip() for row in old_rows for value in row):
+        old_rows = []
+    if old_rows:
+        header = list(old_rows[0])
+        while header and header[-1] == "":
+            header.pop()
+        if header not in (HEADERS, HEADERS[:-1]):
+            raise ValueError("CLOSED_REPORT_HEADER_MISMATCH")
     known = {row[0] for row in rows[1:]}
     for old in old_rows[1:]:
         if not old or not old[0] or old[0] in known:
