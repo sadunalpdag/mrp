@@ -687,7 +687,7 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
                          "values": closed_rows})
     except Exception as exc:
         if logger:
-            logger("[CLOSED TRADES SHEETS] skipped: " + type(exc).__name__)
+            logger("[CLOSED TRADES SHEETS] skipped: " + (str(exc) if str(exc) in ("CLOSED_REPORT_HEADER_MISMATCH", "CLOSED_REPORT_INVALID_ORDERS") else type(exc).__name__))
     # User-requested daily history is INSIDE the existing Bot Status tab:
     # A40 is the header, A41 onward one dated row per Paris day. The 5-minute
     # publisher captures yesterday on the first cycle at/after 01:05 Paris.
