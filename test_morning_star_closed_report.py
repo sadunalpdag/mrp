@@ -84,5 +84,12 @@ class ClosedReportTests(unittest.TestCase):
         self.assertEqual({row[0]: row[-1] for row in missing[1:]}["same"], "BİLİNMİYOR - kayıt yok")
 
 
+    def test_blank_and_padded_sheet_header(self):
+        for blank in ([], [[]], [[""]], [["", ""], ["", ""]]):
+            self.assertEqual(merge_history(build_rows({}), blank), [HEADERS])
+        self.assertEqual(merge_history(build_rows({}), [HEADERS[:-1] + ["", ""]]), [HEADERS])
+        with self.assertRaisesRegex(ValueError, "CLOSED_REPORT_HEADER_MISMATCH"):
+            merge_history(build_rows({}), [[""], ["unexpected existing record"]])
+
 if __name__ == "__main__":
     unittest.main()
