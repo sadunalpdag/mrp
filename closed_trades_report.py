@@ -11,7 +11,7 @@ HEADERS = [
     "Position", "Kapanış nedeni", "Giriş (Paris)", "Kapanış (Paris)",
     "Kapanış süresi (saat)", "TP süresi (saat)", "Giriş ort. fiyat",
     "TP hedef fiyat", "TP hedef %", "Gerçek TP ort. fiyat",
-    "Kapanış doğrulaması", "Zaman kaynağı",
+    "Kapanış doğrulaması", "Zaman kaynağı", "İşlem durumu",
 ]
 STRATEGIES = {
     "BULL_FLAG_15M_V1": ("Bull Flag", "15m"),
@@ -53,7 +53,7 @@ def build_rows(orders):
         if not isinstance(order, dict):
             continue
         phase = order.get("phase")
-        if phase not in ("DONE", "CLOSED_EXTERNALLY") or positive(order.get("filled_qty")) is None:
+        if phase not in ("DONE", "CLOSED_EXTERNALLY", "PROTECTED", "TP_UNKNOWN") or positive(order.get("filled_qty")) is None:
             continue
         key = order.get("strategy")
         strategy, tf = STRATEGIES.get(key, (str(key) if key else "Crash Bounce", ""))
@@ -61,16 +61,20 @@ def build_rows(orders):
         if phase == "DONE":
             reason, verified, time_source = "TP", "TP_FILLED", "Borsa TP dolum zamanı"
             closed = positive(order.get("tp_filled_at"))
-        else:
+        elif phase == "CLOSED_EXTERNALLY":
             reason = ("Sabit kâr döngüsü (flat doğrulandı)"
                       if marker == "PROFIT_ONE_SHOT_LIVE_FLAT"
                       else "Harici kapanış / neden doğrulanmadı")
             verified, time_source = marker, "Pozisyonun sıfır olduğu doğrulama zamanı"
             closed = positive(order.get("flat_confirmed_at"))
+        else:
+            reason, verified, time_source, closed = "", "", "", None
+        status = {"DONE": "KAPANDI - TP", "CLOSED_EXTERNALLY": "KAPANDI",
+                  "PROTECTED": "AÇIK - TP aktif", "TP_UNKNOWN": "AÇIK - TP doğrulanmadı"}[phase]
         entry = positive(order.get("entry_filled_at"))
         hours = round((closed - entry) / 3600, 3) if entry and closed and closed >= entry else None
         target_pct = positive(order.get("risk_tp_pct"))
-        result.append((closed or 0, str(sid), [
+        result.append((entry or closed or 0, str(sid), [
             str(sid), str(order.get("symbol") or ""), strategy, tf,
             order.get("initial_status") or "",
             cell(number(order.get("initial_position"))), reason, paris(entry), paris(closed),
@@ -78,10 +82,32 @@ def build_rows(orders):
             cell(positive(order.get("entry_avg_price"))), cell(positive(order.get("tp"))),
             cell(target_pct * 100 if target_pct is not None else None),
             cell(positive(order.get("tp_avg_price")) if phase == "DONE" else None),
-            verified, time_source if closed else "",
+            verified, time_source if closed else "", status,
         ]))
     result.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [HEADERS] + [r[2] for r in result]
+
+
+def merge_history(rows, old_rows):
+    """Merge by trade ID, migrating the previous closed-only header in place."""
+    if old_rows and old_rows[0] not in (HEADERS, HEADERS[:-1]):
+        raise ValueError("CLOSED_REPORT_HEADER_MISMATCH")
+    known = {row[0] for row in rows[1:]}
+    for old in old_rows[1:]:
+        if not old or not old[0] or old[0] in known:
+            continue
+        row = list(old[:len(HEADERS)])
+        row += [""] * (len(HEADERS) - len(row))
+        if not row[-1]:
+            row[-1] = "KAPANDI - TP" if row[6] == "TP" else (
+                "KAPANDI" if row[6] else "BİLİNMİYOR - kayıt yok")
+        elif row[-1].startswith("AÇIK"):
+            # Never keep a stale open status if the source ledger lost the ID.
+            row[-1] = "BİLİNMİYOR - kayıt yok"
+        rows.append(row)
+        known.add(row[0])
+    rows[1:] = sorted(rows[1:], key=lambda row: (row[-1].startswith("AÇIK"), row[7] or row[8], row[0]), reverse=True)
+    return rows
 
 
 def report(executor):
