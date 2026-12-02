@@ -9,6 +9,8 @@ from decimal import Decimal
 
 BULL_REAL_TRADING_ENABLED = 1
 STRATEGY = "BULL_FLAG_15M_V1"
+MORNING_STAR_REAL_TRADING_ENABLED = 0
+MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
 FRESH_SECONDS = 120
 _SUBMITTER = None
 
@@ -17,7 +19,46 @@ def enabled():
     return type(BULL_REAL_TRADING_ENABLED) is int and BULL_REAL_TRADING_ENABLED == 1
 
 
+def strategy_enabled(record):
+    strategy = record.get("strategy") if isinstance(record, dict) else None
+    if strategy == MORNING_STAR_STRATEGY:
+        return (type(MORNING_STAR_REAL_TRADING_ENABLED) is int
+                and MORNING_STAR_REAL_TRADING_ENABLED == 1)
+    return strategy == STRATEGY and enabled()
+
+
+def any_enabled():
+    return enabled() or strategy_enabled({"strategy": MORNING_STAR_STRATEGY})
+
+
+def morning_candidate(ident, symbol, tf, name, observed_at, anchor_at):
+    return {"strategy": MORNING_STAR_STRATEGY, "signal_id": "morning:" + ident,
+            "symbol": symbol, "pattern": name, "tf": tf,
+            "initial_status": "confirmed", "initial_position": None,
+            "created_at": observed_at, "anchor_at": anchor_at}
+
+
+def morning_fraction(record, now):
+    if (record.get("pattern") != "Morning Star" or record.get("tf") != "1h"
+            or record.get("initial_status") != "confirmed"
+            or not isinstance(record.get("signal_id"), str)
+            or not re.fullmatch(r"morning:[0-9a-f]{24}", record["signal_id"])):
+        return None
+    from crash_policy import supported_symbol
+    if not supported_symbol(record.get("symbol")):
+        return None
+    observed, anchor = record.get("created_at"), record.get("anchor_at")
+    if any(type(x) not in (int, float) or not math.isfinite(x)
+           for x in (now, observed, anchor)):
+        return None
+    if not 0 <= now - observed <= FRESH_SECONDS or not 0 <= observed - anchor <= 4500:
+        return None
+    return Decimal("1")
+
+
 def fraction(record, now):
+    if isinstance(record, dict) and record.get("strategy") == MORNING_STAR_STRATEGY:
+        return morning_fraction(record, now)
     if not isinstance(record, dict) or record.get("strategy") != STRATEGY:
         return None
     if record.get("pattern") != "bull-flag" or record.get("tf") != "15m":
@@ -51,11 +92,11 @@ def new_candidate(ident, symbol, kind, tf, status, position, observed_at):
 
 def set_submitter(callback):
     global _SUBMITTER
-    _SUBMITTER = callback if enabled() else None
+    _SUBMITTER = callback if any_enabled() else None
 
 
 def offer(record, now):
     # No transport, order API or callback invocation when OFF.
-    if not enabled() or fraction(record, now) is None or _SUBMITTER is None:
+    if not strategy_enabled(record) or fraction(record, now) is None or _SUBMITTER is None:
         return False
     return bool(_SUBMITTER(dict(record)))
