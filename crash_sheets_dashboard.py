@@ -665,6 +665,36 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
     except Exception as exc:
         if logger:
             logger("[CRASH DAILY SHEETS] skipped: " + type(exc).__name__)
+    # Separate read-only report. Never touches other tabs or order execution.
+    try:
+        from closed_trades_report import report as closed_report, TITLE, HEADERS as CLOSED_HEADERS
+        closed_rows = closed_report(executor)
+        if closed_rows is not None:
+            closed_tab = next((tab for tab in sheet.worksheets() if tab.title == TITLE), None)
+            if closed_tab is None:
+                closed_tab = sheet.add_worksheet(title=TITLE, rows=max(100, len(closed_rows)),
+                                                 cols=len(CLOSED_HEADERS))
+            # Preserve historical rows even if the local ledger is later reset.
+            old_rows = closed_tab.get_all_values()
+            if old_rows and old_rows[0] != CLOSED_HEADERS:
+                raise ValueError("CLOSED_REPORT_HEADER_MISMATCH")
+            known = {row[0] for row in closed_rows[1:]}
+            for row in old_rows[1:]:
+                if row and row[0] and row[0] not in known:
+                    closed_rows.append(row[:len(CLOSED_HEADERS)])
+                    known.add(row[0])
+            closed_rows[1:] = sorted(closed_rows[1:], key=lambda row: row[8] if len(row) > 8 else "", reverse=True)
+            required_rows = max(100, len(closed_rows), len(old_rows))
+            if closed_tab.row_count < required_rows or closed_tab.col_count < len(CLOSED_HEADERS):
+                closed_tab.resize(rows=max(closed_tab.row_count, required_rows),
+                                  cols=max(closed_tab.col_count, len(CLOSED_HEADERS)))
+            closed_rows += [[""] * len(CLOSED_HEADERS)] * (len(old_rows) - len(closed_rows))
+            data.append({"range": "'" + TITLE + "'!A1:" +
+                         column_letter(len(CLOSED_HEADERS)) + str(len(closed_rows)),
+                         "values": closed_rows})
+    except Exception as exc:
+        if logger:
+            logger("[CLOSED TRADES SHEETS] skipped: " + type(exc).__name__)
     # User-requested daily history is INSIDE the existing Bot Status tab:
     # A40 is the header, A41 onward one dated row per Paris day. The 5-minute
     # publisher captures yesterday on the first cycle at/after 01:05 Paris.
