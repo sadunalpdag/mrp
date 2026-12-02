@@ -5,7 +5,7 @@ import sys
 import types
 
 import bull_pattern_entry_policy as policy
-from closed_trades_report import build_rows, HEADERS
+from closed_trades_report import build_rows, merge_history, HEADERS
 
 
 class MorningStarTests(unittest.TestCase):
@@ -50,13 +50,15 @@ class ClosedReportTests(unittest.TestCase):
                           close_verification="PROFIT_ONE_SHOT_LIVE_FLAT"),
             "external": dict(base, phase="CLOSED_EXTERNALLY", close_verification="LIVE_POSITION_ZERO_NO_OPEN_ORDERS"),
             "open": dict(base, phase="PROTECTED"),
+            "unknown_tp": dict(base, phase="TP_UNKNOWN"),
+            "pending": dict(base, phase="ENTRY_UNKNOWN", filled_qty="0"),
             "none": dict(base, phase="NO_FILL"),
             "unfilled": dict(base, phase="CLOSED_EXTERNALLY", filled_qty="0"),
         }
         rows = build_rows(orders)
         self.assertEqual(rows[0], HEADERS)
         by_id = {r[0]: dict(zip(HEADERS, r)) for r in rows[1:]}
-        self.assertEqual(set(by_id), {"tp", "fixed", "external"})
+        self.assertEqual(set(by_id), {"tp", "fixed", "external", "open", "unknown_tp"})
         self.assertEqual(by_id["tp"]["TP süresi (saat)"], 2)
         self.assertEqual(by_id["tp"]["TP hedef %"], 1)
         self.assertEqual(by_id["tp"]["Strateji"], "Morning Star")
@@ -64,6 +66,22 @@ class ClosedReportTests(unittest.TestCase):
         self.assertEqual(by_id["fixed"]["TP süresi (saat)"], "")
         self.assertIn("Sabit kâr", by_id["fixed"]["Kapanış nedeni"])
         self.assertEqual(by_id["external"]["Kapanış süresi (saat)"], "")
+        self.assertEqual(by_id["open"]["İşlem durumu"], "AÇIK - TP aktif")
+        self.assertEqual(by_id["unknown_tp"]["İşlem durumu"], "AÇIK - TP doğrulanmadı")
+        self.assertEqual(by_id["open"]["Kapanış (Paris)"], "")
+        self.assertEqual(by_id["tp"]["İşlem durumu"], "KAPANDI - TP")
+
+    def test_existing_rows_migrate_and_update_without_duplicates(self):
+        base = dict(symbol="BTCUSDT", filled_qty="1", entry_filled_at=1800000000)
+        old = build_rows({"old": dict(base, phase="DONE"), "same": dict(base, phase="PROTECTED")})
+        legacy = [HEADERS[:-1], old[2][:-1] if old[2][0] == "old" else old[1][:-1]]
+        current = build_rows({"same": dict(base, phase="DONE", tp_filled_at=1800003600)})
+        merged = merge_history(current, legacy)
+        self.assertEqual({row[0]: row[-1] for row in merged[1:]}, {"old": "KAPANDI - TP", "same": "KAPANDI - TP"})
+        merged = merge_history(build_rows({"same": dict(base, phase="DONE")}), old)
+        self.assertEqual(sum(row[0] == "same" for row in merged[1:]), 1)
+        missing = merge_history(build_rows({}), old)
+        self.assertEqual({row[0]: row[-1] for row in missing[1:]}["same"], "BİLİNMİYOR - kayıt yok")
 
 
 if __name__ == "__main__":
