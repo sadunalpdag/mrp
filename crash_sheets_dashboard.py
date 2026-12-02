@@ -665,29 +665,6 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
     except Exception as exc:
         if logger:
             logger("[CRASH DAILY SHEETS] skipped: " + type(exc).__name__)
-    # Separate read-only report. Never touches other tabs or order execution.
-    try:
-        from closed_trades_report import report as closed_report, merge_history, TITLE, HEADERS as CLOSED_HEADERS
-        closed_rows = closed_report(executor)
-        if closed_rows is not None:
-            closed_tab = next((tab for tab in sheet.worksheets() if tab.title == TITLE), None)
-            if closed_tab is None:
-                closed_tab = sheet.add_worksheet(title=TITLE, rows=max(100, len(closed_rows)),
-                                                 cols=len(CLOSED_HEADERS))
-            # Preserve historical rows even if the local ledger is later reset.
-            old_rows = closed_tab.get_all_values()
-            closed_rows = merge_history(closed_rows, old_rows)
-            required_rows = max(100, len(closed_rows), len(old_rows))
-            if closed_tab.row_count < required_rows or closed_tab.col_count < len(CLOSED_HEADERS):
-                closed_tab.resize(rows=max(closed_tab.row_count, required_rows),
-                                  cols=max(closed_tab.col_count, len(CLOSED_HEADERS)))
-            closed_rows += [[""] * len(CLOSED_HEADERS)] * (len(old_rows) - len(closed_rows))
-            data.append({"range": "'" + TITLE + "'!A1:" +
-                         column_letter(len(CLOSED_HEADERS)) + str(len(closed_rows)),
-                         "values": closed_rows})
-    except Exception as exc:
-        if logger:
-            logger("[CLOSED TRADES SHEETS] skipped: " + (str(exc) if str(exc) in ("CLOSED_REPORT_HEADER_MISMATCH", "CLOSED_REPORT_INVALID_ORDERS") else type(exc).__name__))
     # User-requested daily history is INSIDE the existing Bot Status tab:
     # A40 is the header, A41 onward one dated row per Paris day. The 5-minute
     # publisher captures yesterday on the first cycle at/after 01:05 Paris.
@@ -765,10 +742,19 @@ class DashboardPublisher:
         self.candle_get = candle_get
         self.lock = threading.Lock()
         self.next_due = 0.0
+        self.trade_report = None
 
     def tick(self, state, tickers, executor, ws):
         if not os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON"):
             return
+        if executor is not None and self.trade_report is None:
+            try:
+                from trade_report_events import TradeReportPublisher
+                worker = TradeReportPublisher(executor, _credentials, self.logger)
+                worker.start()
+                self.trade_report = worker
+            except Exception as exc:
+                self.logger("[TRADE REPORT SETUP] " + type(exc).__name__)
         now = time.time()
         if now < self.next_due or not self.lock.acquire(blocking=False):
             return
