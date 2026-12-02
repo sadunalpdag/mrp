@@ -386,6 +386,14 @@ def step():
                                (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON))
                     db.commit()
                     active.add(symbol)
+                    if tf == "1h" and name == "Morning Star":
+                        try:
+                            import bull_pattern_entry_policy as entries
+                            candidate = entries.morning_candidate(
+                                ident, symbol, tf, name, now / 1000, anchor / 1000)
+                            entries.offer(candidate, time.time())
+                        except Exception as exc:
+                            LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
                     _notify(f"🟢 CANDLESTICK SANAL LONG\n{symbol} | {name} | {tf}\n"
                             f"Giriş: {entry:.9g} | TP %1: {entry*1.01:.9g}\n"
                             f"8 saat takip | Aktif coin: {len(active)}/10")
