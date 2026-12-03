@@ -1,6 +1,6 @@
 # Daily stock Bull Flag paper research
 Independent, disabled by default, does not submit real orders or change Crash Bounce/CB2.
-Set STOCK_BULL_FLAG_PAPER_ENABLED=1 and TICKERDB_API_KEY (also accepts TickerDB,
+Set STOCK_BULL_FLAG_PAPER_ENABLED=1 and TICKERDB_API_KEY (also accepts Tickerdb, TickerDB,
 TICKERDB or tickerdb). Never store credentials in git.
 Uses Binance Stocks market-data exchangeInfo with BINANCE_STOCKS_API_KEY or
 existing BINANCE_API_KEY (may need Stocks market-data access). This is US equity
