@@ -20,7 +20,7 @@ FIELDS = ["ticker", "asset_class", "pattern_bull_flag_state",
 _STARTED = False
 
 def key():
-    return next((os.environ[k].strip() for k in ("TICKERDB_API_KEY", "TickerDB", "TICKERDB", "tickerdb")
+    return next((os.environ[k].strip() for k in ("TICKERDB_API_KEY", "Tickerdb", "TickerDB", "TICKERDB", "tickerdb")
                  if os.getenv(k, "").strip()), "")
 
 def levels(support, resistance):
