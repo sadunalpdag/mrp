@@ -16009,6 +16009,13 @@ def main():
     except Exception as exc:
         log("[CRASH REST PRIORITY ERROR] " + type(exc).__name__
             + "; paper Binance calls retain independent low budget")
+    # TickerDB daily US stock paper research; independent, opt-in, no trading.
+    if os.getenv("STOCK_BULL_FLAG_PAPER_ENABLED", "0") == "1":
+        try:
+            from stock_bull_flag_paper import start as _stock_bull_flag_start
+            log("[STOCK BULL FLAG PAPER] started=%s" % _stock_bull_flag_start())
+        except Exception as exc:
+            log("[STOCK BULL FLAG PAPER START ERR] " + type(exc).__name__)
     # Bull Flag paper-only research; no broker imports or real orders.
     if os.getenv("BULL_FLAG_PAPER_ENABLED", "0") == "1":
         try:
