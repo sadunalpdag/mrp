@@ -9,6 +9,8 @@ from decimal import Decimal
 
 BULL_REAL_TRADING_ENABLED = 1
 STRATEGY = "BULL_FLAG_15M_V1"
+BULL_1H_REAL_TRADING_ENABLED = 0
+BULL_1H_STRATEGY = "BULL_FLAG_1H_FORMING_V1"
 MORNING_STAR_REAL_TRADING_ENABLED = 1
 MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
 FRESH_SECONDS = 120
@@ -21,6 +23,9 @@ def enabled():
 
 def strategy_enabled(record):
     strategy = record.get("strategy") if isinstance(record, dict) else None
+    if strategy == BULL_1H_STRATEGY:
+        return (type(BULL_1H_REAL_TRADING_ENABLED) is int
+                and BULL_1H_REAL_TRADING_ENABLED == 1)
     if strategy == MORNING_STAR_STRATEGY:
         return (type(MORNING_STAR_REAL_TRADING_ENABLED) is int
                 and MORNING_STAR_REAL_TRADING_ENABLED == 1)
@@ -28,7 +33,8 @@ def strategy_enabled(record):
 
 
 def any_enabled():
-    return enabled() or strategy_enabled({"strategy": MORNING_STAR_STRATEGY})
+    return (enabled() or strategy_enabled({"strategy": MORNING_STAR_STRATEGY})
+            or strategy_enabled({"strategy": BULL_1H_STRATEGY}))
 
 
 def morning_candidate(ident, symbol, tf, name, observed_at, anchor_at):
@@ -56,7 +62,35 @@ def morning_fraction(record, now):
     return Decimal("1")
 
 
+def hourly_candidate(ident, symbol, kind, tf, status, position, observed_at):
+    return {"strategy": BULL_1H_STRATEGY, "signal_id": "bull1h:" + ident,
+            "symbol": symbol, "pattern": kind, "tf": tf,
+            "initial_status": status, "initial_position": position,
+            "created_at": observed_at}
+
+
+def hourly_fraction(record, now):
+    if (record.get("pattern") != "bull-flag" or record.get("tf") != "1h"
+            or record.get("initial_status") != "forming"):
+        return None
+    ident, pos, observed = (record.get("signal_id"), record.get("initial_position"),
+                            record.get("created_at"))
+    if not isinstance(ident, str) or not re.fullmatch(r"bull1h:[0-9a-f]{32}", ident):
+        return None
+    from crash_policy import supported_symbol
+    if not supported_symbol(record.get("symbol")):
+        return None
+    if any(type(x) not in (int, float) or not math.isfinite(x) for x in (now, observed, pos)):
+        return None
+    if not 0 <= now - observed <= FRESH_SECONDS or not 0.20 <= pos <= 0.79:
+        return None
+    # Match the existing FORMING sizing tier; not full-size NEAR.
+    return Decimal("0.5")
+
+
 def fraction(record, now):
+    if isinstance(record, dict) and record.get("strategy") == BULL_1H_STRATEGY:
+        return hourly_fraction(record, now)
     if isinstance(record, dict) and record.get("strategy") == MORNING_STAR_STRATEGY:
         return morning_fraction(record, now)
     if not isinstance(record, dict) or record.get("strategy") != STRATEGY:
