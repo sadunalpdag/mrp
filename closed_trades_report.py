@@ -15,6 +15,7 @@ HEADERS = [
 ]
 STRATEGIES = {
     "BULL_FLAG_15M_V1": ("Bull Flag", "15m"),
+    "BULL_FLAG_1H_FORMING_V1": ("Bull Flag", "1h"),
     "MORNING_STAR_1H_V1": ("Morning Star", "1h"),
 }
 
