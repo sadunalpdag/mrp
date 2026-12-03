@@ -318,9 +318,12 @@ def step():
                          obj["target"],json.dumps(payload,separators=(",",":"))))
                     db.commit();fresh+=1
                     # Only a successfully persisted, never-before-seen formation.
-                    if inserted.rowcount == 1 and bull_entry.enabled():
+                    if inserted.rowcount == 1:
                         try:
-                            bull_entry.offer(bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
+                            if tf == "1h" and bull_entry.strategy_enabled({"strategy": bull_entry.BULL_1H_STRATEGY}):
+                                bull_entry.offer(bull_entry.hourly_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
+                            elif tf == "15m" and bull_entry.enabled():
+                                bull_entry.offer(bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
                     print("[BULL PATTERN NEW] %s %s %s saved=%s" % (sym,tf,kind,ident),flush=True)
