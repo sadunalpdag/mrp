@@ -14,3 +14,6 @@ google-auth
 gspread-formatting
 boto3>=1.35.0
 google-genai>=1.0.0,<2.0.0
+
+yfinance>=0.2.65,<2
+pandas-market-calendars>=5,<6
