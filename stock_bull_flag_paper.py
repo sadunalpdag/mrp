@@ -178,6 +178,7 @@ def report(db, today):
                            (status,fill,target,entered,exited,pct,day,ticker,p["level"]))
             dirty(db)
             db.commit()
+            print("[STOCK BULL FLAG] Yahoo results saved %s %s" % (ticker,day),flush=True)
         except Exception as exc:
             LOG.warning("[STOCK BULL FLAG] Yahoo missing for %s %s: %s",ticker,day,type(exc).__name__)
 
@@ -195,7 +196,7 @@ def sheet(db):
     try:
         tab = book.worksheet(TITLE)
     except gspread.WorksheetNotFound:
-        tab = book.add_worksheet(title=TITLE,rows=100,cols=30)
+        tab = book.add_worksheet(title=TITLE,rows=100,cols=40)
     # Persistent DB is source of truth; only rewrite when a scan/result changes.
     header = ["Session NY","Ticker","Level","Signal date","Bull Flag status","Support","Resistance",
               "Levels source","Planned entry","Planned TP","Result","Paper fill","Actual TP",
@@ -208,9 +209,21 @@ def sheet(db):
         stats.append([scan["session"],scan["source"],scan["count"],scan["matched"],
                       sum(counts.get(k,0) for k in ("TP","AMBIGUOUS","OPEN_EOD")),
                       *[counts.get(k,0) for k in ("TP","AMBIGUOUS","NO_ENTRY","OPEN_EOD","WAITING")]])
-    if tab.row_count < max(len(values),len(stats)) or tab.col_count < 27:
-        tab.resize(rows=max(tab.row_count,len(values)+100,len(stats)+100),cols=max(tab.col_count,30))
-    tab.batch_update([{"range":"A1","values":values},{"range":"R1","values":stats}])
+    performance = [["Level","Planned","Filled","TP","Ambiguous","Not entered",
+                    "Open EOD","Pending","TP / filled (%)"]]
+    for i in range(1,5):
+        counts = dict(db.execute("SELECT status,count(*) FROM paper WHERE level=? GROUP BY status",(i,)).fetchall())
+        filled = sum(counts.get(k,0) for k in ("TP","AMBIGUOUS","OPEN_EOD"))
+        wins = counts.get("TP",0)
+        performance.append([i,sum(counts.values()),filled,wins,
+                            *[counts.get(k,0) for k in ("AMBIGUOUS","NO_ENTRY","OPEN_EOD","WAITING")],
+                            round(100*wins/filled,2) if filled else ""])
+    if tab.row_count < max(len(values),len(stats)) or tab.col_count < 37:
+        tab.resize(rows=max(tab.row_count,len(values)+100,len(stats)+100),cols=max(tab.col_count,40))
+    tab.batch_update([{"range":"A1","values":values},{"range":"R1","values":stats},
+                      {"range":"AC1","values":performance}])
+    print("[STOCK BULL FLAG SHEETS] updated tab=%s rows=%d daily_scans=%d" %
+          (TITLE,len(values)-1,len(stats)-1),flush=True)
     db.execute("INSERT INTO meta VALUES('dirty','0') ON CONFLICT(k) DO UPDATE SET v='0'")
     db.commit()
 
@@ -231,7 +244,8 @@ def step(now=None):
                     symbols = binance_symbols()
                     rows = scan_rows(source)
                     record_scan(db,today,source,rows,symbols,now.isoformat())
-                    LOG.info("[STOCK BULL FLAG] daily scan saved for %s",today)
+                    print("[STOCK BULL FLAG] daily scan saved for %s candidates=%d matched=%d" %
+                          (today,len(rows),db.execute("SELECT matched FROM scans WHERE session=?",(today,)).fetchone()[0]),flush=True)
                 except Exception as exc:
                     LOG.warning("[STOCK BULL FLAG] daily scan deferred: %s",type(exc).__name__)
         flag = db.execute("SELECT v FROM meta WHERE k='dirty'").fetchone()
