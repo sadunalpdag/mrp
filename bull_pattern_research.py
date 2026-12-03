@@ -12,6 +12,7 @@ from pathlib import Path
 
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
+import bull_flag_video_shadow as video_shadow
 
 LOG = logging.getLogger("bull_pattern_research")
 FRAMES = ("15m", "1h", "4h", "1d")
@@ -169,6 +170,40 @@ def _r2(db, obj):
         LOG.warning("Bull patterns R2 pending: %s",type(exc).__name__)
 
 
+def _video_shadow_followup(obj, budget):
+    p = obj["payload"]
+    if not p.get("video_shadow_enabled"):
+        return
+    if "video_shadow" not in p:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        cutoff = _closed(obj["first_ms"])
+        try:
+            history, complete = legacy._bars(obj["symbol"], cutoff, 160)
+            p["historical_15m"] = history
+            p["historical_complete"] = complete
+            p["video_shadow"] = video_shadow.setup(history, obj["tf"], obj["first_ms"])
+        except Exception as exc:
+            LOG.warning("Bull flag video history unavailable: %s", type(exc).__name__)
+            # Retry at 24h, without blocking the existing paper/real paths.
+            if not obj["outcome_24h"]:
+                return
+            p["video_shadow"] = {"version": video_shadow.VERSION,
+                                  "setup_status": "DATA_UNAVAILABLE"}
+    m = p["video_shadow"]
+    if p.get("complete_24h") and "outcome_8h" not in m:
+        m["outcome_8h"] = video_shadow.outcome(
+            m, p["candles_24h"], obj["first_ms"], EIGHT)
+    for hours, horizon in ((8, EIGHT), (24, DAY)):
+        if p.get("complete_%dh" % hours) and "outcome_%dh" % hours not in m:
+            m["outcome_%dh" % hours] = video_shadow.outcome(
+                m, p["candles_%dh" % hours], obj["first_ms"], horizon)
+    print("[BULL FLAG VIDEO SHADOW] %s %s setup=%s 8h=%s 24h=%s" %
+          (obj["symbol"], obj["tf"], m.get("setup_status"),
+           m.get("outcome_8h", {}).get("result"), m.get("outcome_24h", {}).get("result")), flush=True)
+
+
 def followups(db, now):
     for row in db.execute("SELECT * FROM patterns WHERE archived=0 ORDER BY first_ms LIMIT 100").fetchall():
         obj = dict(row)
@@ -201,7 +236,35 @@ def followups(db, now):
             except Exception as exc:
                 LOG.warning("Bull patterns 24h followup: %s",type(exc).__name__)
         if obj["outcome_24h"]:
+            # Allow the bounded research queue to catch up before archiving.
+            if (obj["payload"].get("video_shadow_enabled") and
+                    "outcome_24h" not in obj["payload"].get("video_shadow", {})):
+                continue
             _r2(db,obj)
+
+
+def video_followups(db):
+    # Run after discovery/entry notification, never in the real entry path.
+    # Limit new history calls and skip already completed research.
+    budget = [4]
+    for row in db.execute("SELECT * FROM patterns WHERE archived=0 AND "
+                          "tf IN ('15m','1h') AND kind='bull-flag' AND "
+                          "(outcome_8h IS NOT NULL OR outcome_24h IS NOT NULL) "
+                          "ORDER BY first_ms LIMIT 150").fetchall():
+        obj = dict(row)
+        obj["payload"] = json.loads(obj["payload"])
+        p = obj["payload"]
+        if not p.get("video_shadow_enabled"):
+            continue
+        if "outcome_24h" in p.get("video_shadow", {}):
+            continue
+        try:
+            _video_shadow_followup(obj, budget)
+            _store(db, obj)
+            if obj["outcome_24h"] and "outcome_24h" in p.get("video_shadow", {}):
+                _r2(db, obj)
+        except Exception as exc:
+            LOG.warning("Bull flag video observer: %s", type(exc).__name__)
 
 
 def _sheet(db):
@@ -230,7 +293,8 @@ def _sheet(db):
             sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=18)
         values = [["ID","Coin","Pattern","TF","First UTC","Last UTC","Status",
                    "Position","Lower","Upper","Entry +1% target","Paper entry",
-                   "TP 8h","TP 24h","Observations","24h closed bars"]]
+                   "TP 8h","TP 24h","Observations","24h closed bars",
+                   "Video shadow setup","Video shadow 24h"]]
         for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
             r=dict(row); p=json.loads(r["payload"]); latest=p.get("latest",{})
             values.append([r["id"],r["symbol"],r["kind"],r["tf"],
@@ -239,7 +303,9 @@ def _sheet(db):
                 r["status"],latest.get("position",""),latest.get("lower",""),
                 latest.get("upper",""),r["target"] or "",r["entry"] or "",
                 r["outcome_8h"] or "",r["outcome_24h"] or "",
-                len(p.get("observations",[])),len(p.get("candles_24h",[]))])
+                len(p.get("observations",[])),len(p.get("candles_24h",[])),
+                p.get("video_shadow",{}).get("setup_status",""),
+                p.get("video_shadow",{}).get("outcome_24h",{}).get("result","")])
         sheet.update(range_name="A1",values=values)
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
         LOG.info("Bull patterns Sheets updated rows=%d",len(values)-1)
@@ -310,6 +376,9 @@ def step():
                              "latest":latest,"observations":[latest],
                              "historical_15m":bars,"historical_complete":complete,
                              "candles_8h":[],"candles_24h":[],"mode":"PAPER_ONLY"}
+                    if (kind == "bull-flag" and tf in ("15m", "1h") and
+                            os.getenv("BULL_FLAG_VIDEO_SHADOW_ENABLED", "1") == "1"):
+                        payload["video_shadow_enabled"] = True
                     obj={"entry":None,"entry_ms":None,"target":None,"payload":payload}
                     _paper_open(obj, sym, status, now)
                     inserted = db.execute("INSERT OR IGNORE INTO patterns(id,symbol,tf,kind,first_ms,last_ms,status,entry,entry_ms,target,payload)"
@@ -333,6 +402,7 @@ def step():
             except Exception as exc:
                 print("[BULL PATTERN SCAN ERROR] tf=%s error=%s detail=%s" % (tf,type(exc).__name__,str(exc)[:160]),flush=True)
                 LOG.warning("Bull patterns scan %s failed: %s",tf,type(exc).__name__)
+        video_followups(db)
         _sheet(db)
         print("[BULL PATTERN SCAN] cycle finished new=%s" % fresh,flush=True)
         LOG.info("Bull patterns cycle finished new=%s",fresh)
@@ -347,6 +417,8 @@ def start():
     if not (os.getenv("api2") or os.getenv("API2") or os.getenv("COINBEACON_API_KEY")):
         return False
     _STARTED=True
+    print("[BULL FLAG VIDEO SHADOW] enabled=%s mode=PAPER_ONLY" %
+          (os.getenv("BULL_FLAG_VIDEO_SHADOW_ENABLED", "1") == "1"), flush=True)
     def run():
         while True:
             try:
