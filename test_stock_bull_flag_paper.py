@@ -1,9 +1,12 @@
 import unittest
 import tempfile
 from unittest.mock import patch
-from stock_bull_flag_paper import levels, simulate, database, record_scan
+from stock_bull_flag_paper import levels, simulate, database, record_scan, key
 
 class PaperTest(unittest.TestCase):
+    def test_render_key_name(self):
+        with patch.dict("os.environ",{"Tickerdb":"test-token"},clear=True):
+            self.assertEqual(key(),"test-token")
     def test_levels(self):
         self.assertEqual(levels(100,120),[102.5,105,107.5,110])
     def test_no_fill(self):
