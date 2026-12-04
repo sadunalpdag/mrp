@@ -197,6 +197,56 @@ class Executor:
                 entry.get("side") == "BUY" and
                 entry.get("type") == "LIMIT")
 
+    def _missing_order_check(self, rec):
+        """Retire a missing ID only after two separate signed flat/empty checks."""
+        symbol = rec["symbol"]
+        now = self.clock()
+        first = rec.get("missing_flat_first_at")
+        # A recently submitted BUY/TP can still be indexing at Binance.
+        if now - float(rec.get("submitted_at", rec.get("created_at", now))) < 60:
+            rec.pop("missing_flat_first_at", None)
+            rec["next_check"] = now + 30
+            self._save()
+            return
+        try:
+            positions = self.broker.positions()
+            orders = self.broker.closing_orders(symbol)
+            if not isinstance(positions, list) or not isinstance(orders, list):
+                raise ValueError("INVALID_CB2_LIVE_SNAPSHOT")
+            flat = True
+            for position in positions:
+                if not isinstance(position, dict) or not position.get("symbol"):
+                    raise ValueError("INVALID_CB2_POSITION_ROW")
+                if position["symbol"] == symbol:
+                    amount = D(str(position["positionAmt"]))
+                    if not amount.is_finite():
+                        raise ValueError("INVALID_CB2_POSITION_AMOUNT")
+                    flat = flat and amount == 0
+            if not flat or orders:
+                raise ValueError("CB2_SYMBOL_NOT_FLAT_EMPTY")
+        except Exception as exc:
+            rec.pop("missing_flat_first_at", None)
+            rec["next_check"] = now + 300
+            self._save()
+            LOG.warning("[CB2 REAL MISSING ORDER WAIT] %s phase=%s code=%s",
+                        symbol, rec["phase"], getattr(exc, "code", type(exc).__name__))
+            return
+        if first is None or not 0 <= now - float(first) <= 600:
+            rec["missing_flat_first_at"] = now
+            rec["next_check"] = now + 60
+            self._save()
+            LOG.info("[CB2 REAL MISSING ORDER FIRST CHECK] %s phase=%s", symbol, rec["phase"])
+            return
+        if now - float(first) < 60:
+            rec["next_check"] = float(first) + 60
+            self._save()
+            return
+        rec.update(phase="CLOSED_EXTERNALLY", reason="MISSING_ID_TWO_SIGNED_FLAT_EMPTY_CHECKS",
+                   flat_confirmed_at=now)
+        rec.pop("missing_flat_first_at", None)
+        self._save()
+        LOG.info("[CB2 REAL MISSING ORDER CLOSED] %s; flat and empty verified twice; fill/PnL unknown", symbol)
+
     def _reconcile_entry(self, rec):
         from crash_night import BrokerError
         symbol = rec["symbol"]
@@ -204,12 +254,14 @@ class Executor:
             entry = self.broker.order(symbol, rec["entry_id"])
         except BrokerError as exc:
             # -2013 might be exchange indexing delay, not proof of no BUY.
-            if exc.code == "-2013":
-                rec["next_check"] = self.clock() + 30
+            if exc.code == "-2013" and not exc.uncertain:
+                self._missing_order_check(rec)
             else:
+                rec.pop("missing_flat_first_at", None)
                 rec["next_check"] = self.clock() + 60
-            self._save()
+                self._save()
             return
+        rec.pop("missing_flat_first_at", None)
         if not self._verify(entry, rec):
             self._halt(rec, "CB2_ENTRY_IDENTITY_MISMATCH")
             return
@@ -326,13 +378,18 @@ class Executor:
         except BrokerError as exc:
             rec["next_check"] = self.clock() + 30
             self._save()
-            if exc.code == "-2013":
+            if exc.code == "-2013" and not exc.uncertain:
                 # No assumption that a POST was unreceived.
                 if not rec.get("tp_missing_warned"):
                     rec["tp_missing_warned"] = True
                     self._save()
                     self._halt(rec, "CB2_TP_NOT_VERIFIED")
+                self._missing_order_check(rec)
+            else:
+                rec.pop("missing_flat_first_at", None)
+                self._save()
             return
+        rec.pop("missing_flat_first_at", None)
         if not (isinstance(tp, dict) and tp.get("symbol") == rec["symbol"]
                 and tp.get("clientOrderId") == rec["tp_id"]
                 and tp.get("side") == "SELL"
