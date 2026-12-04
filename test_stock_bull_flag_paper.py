@@ -66,9 +66,28 @@ class PaperTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM paper").fetchone()[0],0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM scans").fetchone()[0],0)
             db.close()
+    def test_normal_mode_matches_and_records_four_entries(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from stock_bull_flag_paper import step, NY
+        now = datetime(2026,12,4,7,tzinfo=NY)
+        today = SimpleNamespace(empty=False, iloc=[{"market_open":datetime(2026,12,4,14,30,tzinfo=timezone.utc)}])
+        prev = SimpleNamespace(index=[datetime(2026,12,3)])
+        rows = [dict(ticker="AAPL",asset_class="stock",pattern_bull_flag_state="mature",
+                     pattern_bull_flag_breakout=False,support_level_price=100,resistance_level_price=120)]
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",{"DATA_DIR":d,"STOCK_BULL_FLAG_TICKERDB_ONLY":"0"}), \
+             patch("stock_bull_flag_paper.session_schedule",side_effect=[today,prev]), \
+             patch("stock_bull_flag_paper.scan_rows",return_value=rows), \
+             patch("stock_bull_flag_paper.binance_symbols",return_value={"AAPL"}) as binance, patch("stock_bull_flag_paper.sheet"):
+            step(now)
+            binance.assert_called_once()
+            db=database()
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM paper").fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT matched FROM scans").fetchone()[0],1)
+            db.close()
     def test_test_only_defaults(self):
-        with patch.dict("os.environ",{},clear=True): self.assertTrue(tickerdb_only())
-        with patch.dict("os.environ",{"STOCK_BULL_FLAG_TICKERDB_ONLY":"0"}): self.assertFalse(tickerdb_only())
+        with patch.dict("os.environ",{},clear=True): self.assertFalse(tickerdb_only())
+        with patch.dict("os.environ",{"STOCK_BULL_FLAG_TICKERDB_ONLY":"1"}): self.assertTrue(tickerdb_only())
     def test_invalid(self):
         with self.assertRaises(ValueError): levels(100,99)
 

@@ -82,6 +82,7 @@ def binance_symbols():
     from crash_paper_rest_priority import paper_rest_available
     from crash_rest_budget import BUDGET
     if not paper_rest_available():
+        LOG.info("[STOCK BULL FLAG BINANCE] deferred: Crash priority or REST budget")
         raise RuntimeError("Crash priority")
     import requests
     path = "/sapi/v1/equity/market/exchangeInfo"
@@ -89,9 +90,20 @@ def binance_symbols():
     response = requests.get("https://api.binance.com"+path,
                             headers={"X-MBX-APIKEY": token}, timeout=15)
     BUDGET.observe(response.headers, response.status_code, response.headers.get("Retry-After", 0))
+    if not response.ok:
+        # Keep credentials and arbitrary response contents out of logs.
+        try:
+            code = response.json().get("code", "unknown")
+            if not isinstance(code, int):
+                code = "unknown"
+        except (ValueError, AttributeError, TypeError):
+            code = "non_json"
+        LOG.warning("[STOCK BULL FLAG BINANCE] HTTP=%s code=%s", response.status_code, code)
     response.raise_for_status()
     data = response.json()
-    return {r["symbol"] for r in data["symbols"] if r.get("tradability") in ("BUY", "BUY_SELL")}
+    symbols = {r["symbol"] for r in data["symbols"] if r.get("tradability") in ("BUY", "BUY_SELL")}
+    print("[STOCK BULL FLAG BINANCE] HTTP=%s eligible_symbols=%d" % (response.status_code,len(symbols)),flush=True)
+    return symbols
 
 def scan_rows(day):
     result = []
@@ -139,8 +151,8 @@ def tickerdb_snapshot(db, day):
     return rows
 
 def tickerdb_only():
-    # Temporary paper-only diagnostic mode; explicit 0 restores Binance matching.
-    return os.getenv("STOCK_BULL_FLAG_TICKERDB_ONLY", "1") == "1"
+    # Optional diagnostic mode; normal paper operation requires Binance matching.
+    return os.getenv("STOCK_BULL_FLAG_TICKERDB_ONLY", "0") == "1"
 
 def database():
     root = Path(os.getenv("DATA_DIR", "/data"))
@@ -256,13 +268,13 @@ def sheet(db):
         stats.append([scan["session"],scan["source"],scan["count"],scan["matched"],
                       sum(counts.get(k,0) for k in ("TP","AMBIGUOUS","OPEN_EOD")),
                       *[counts.get(k,0) for k in ("TP","AMBIGUOUS","NO_ENTRY","OPEN_EOD","WAITING")]])
-    if tickerdb_only():
-        completed = {r[0] for r in db.execute("SELECT source FROM scans")}
-        for cached in db.execute("SELECT k,v FROM meta WHERE k LIKE 'tickerdb_snapshot:%' ORDER BY k DESC"):
-            source = cached[0].split(":", 1)[1]
-            if source not in completed:
-                stats.append(["TEST ONLY", source, len(json.loads(cached[1])), "NOT TESTED",
-                              "", "", "", "", "", ""])
+    completed = {r[0] for r in db.execute("SELECT source FROM scans")}
+    for cached in db.execute("SELECT k,v FROM meta WHERE k LIKE 'tickerdb_snapshot:%' ORDER BY k DESC"):
+        source = cached[0].split(":", 1)[1]
+        if source not in completed:
+            label = "TEST ONLY" if tickerdb_only() else "BINANCE PENDING"
+            stats.append([label, source, len(json.loads(cached[1])), "NOT VERIFIED",
+                          "", "", "", "", "", ""])
     performance = [["Level","Planned","Filled","TP","Ambiguous","Not entered",
                     "Open EOD","Pending","TP / filled (%)"]]
     for i in range(1,5):
@@ -285,6 +297,12 @@ def step(now=None):
     now = now or datetime.now(NY)
     today = now.date().isoformat()
     with closing(database()) as db:
+        mode = "tickerdb_only" if tickerdb_only() else "binance_matching"
+        previous_mode = db.execute("SELECT v FROM meta WHERE k='paper_mode'").fetchone()
+        if previous_mode is None or previous_mode[0] != mode:
+            db.execute("INSERT INTO meta VALUES('paper_mode',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",(mode,))
+            dirty(db)
+            db.commit()
         # Evaluate yesterday's regular-market session on the following calendar day.
         report(db,today)
         # TickerDB publishes overnight. Never create a retroactive session plan.

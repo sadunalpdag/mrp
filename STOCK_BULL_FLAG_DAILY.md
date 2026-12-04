@@ -23,3 +23,8 @@ STOCK_BULL_FLAG_DAILY in existing spreadsheet (STOCK_BULL_FLAG_SHEETS_ID
 overrides BULL_FLAG_SHEETS_ID, CRASH_SHEETS_TARGET_ID or default). Sheet updates
 only after successful scans/results; includes right-side daily summary. Existing
 service-account Sheets permissions must allow worksheet creation. 
+
+Normal paper mode uses Binance matching and logs Binance HTTP status separately. Set
+STOCK_BULL_FLAG_TICKERDB_ONLY=1 for diagnostics only (no Binance calls or new paper
+entries). Successful TickerDB snapshots are cached per source date and shown as
+BINANCE PENDING until verified; no paper entries are invented when Binance fails.
