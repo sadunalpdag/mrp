@@ -242,6 +242,38 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(rec["phase"], "DONE")
         self.assertEqual(len(self.broker.buy_calls), 1)
 
+    def test_missing_old_tp_retires_only_after_two_flat_empty_checks(self):
+        self.assertTrue(self.executor.enqueue(self.candidate))
+        self.executor.step()
+        rec = self.executor.state["orders"]["signal-1"]
+        self.broker.tp_order = None
+        self.broker.positions = lambda: []
+        self.broker.closing_orders = lambda symbol: []
+        self.now[0] += 120
+        self.executor.step()
+        self.assertEqual(rec["phase"], "PROTECTED")
+        self.now[0] += 61
+        self.executor.step()
+        self.assertEqual(rec["phase"], "CLOSED_EXTERNALLY")
+        self.assertEqual(len(self.broker.buy_calls), 1)
+        self.assertEqual(len(self.broker.tp_calls), 1)
+        self.assertEqual(self.broker.cancel_calls, [])
+        self.assertEqual(self.executor.state["halt"], "CB2_TP_NOT_VERIFIED")
+
+    def test_missing_old_tp_with_live_position_preserved(self):
+        self.assertTrue(self.executor.enqueue(self.candidate))
+        self.executor.step()
+        rec = self.executor.state["orders"]["signal-1"]
+        self.broker.tp_order = None
+        self.broker.positions = lambda: [{"symbol": "TESTUSDT", "positionAmt": "1"}]
+        self.broker.closing_orders = lambda symbol: []
+        self.now[0] += 120
+        self.executor.step()
+        self.assertEqual(rec["phase"], "PROTECTED")
+        self.assertEqual(rec["next_check"], self.now[0] + 300)
+        self.assertNotIn("missing_flat_first_at", rec)
+        self.assertEqual(len(self.broker.tp_calls), 1)
+
     def test_persistent_ledger_survives_executor_restart(self):
         self.assertTrue(self.executor.enqueue(self.candidate))
         self.executor.step()
