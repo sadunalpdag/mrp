@@ -211,6 +211,26 @@ class LiveProfitLock:
         except (OSError, ValueError, TypeError) as exc:
             self.ex.log("[CRASH DAILY EQUITY] recording unavailable: " + type(exc).__name__)
 
+    def _diagnostic(self, message):
+        # Observability must never affect a trading decision.
+        try:
+            logger = getattr(self.ex, "log", None)
+            if callable(logger):
+                logger(message)
+        except Exception:
+            pass
+
+    def _log_equity(self, wallet, unreal, raw, transfers, equity, target, force_income):
+        st = self.state or {}
+        self._diagnostic(
+            f"[PROFIT EQUITY CHECK] phase={st.get('phase', 'INITIALIZING')}; "
+            f"wallet={wallet}; unrealized={unreal}; raw_equity={raw}; "
+            f"net_transfers={transfers}; adjusted_equity={equity}; "
+            f"target={target}; delta={equity-target}; "
+            f"threshold_met={int(equity >= target)}; force_income={int(force_income)}; "
+            f"completed={st.get('completed_cycles', 0)}"
+        )
+
     def _sample(self, force_income=False):
         """Validated single-asset Binance equity, adjusted for cash transfers.
 
@@ -249,7 +269,9 @@ class LiveProfitLock:
         # No historical target reconstruction and no silent %1 substitution.
         if self.state is None:
             self._record_daily_equity(raw, now)
-            return raw, pct, raw * (D("1") + pct / 100), now
+            initial_target = raw * (D("1") + pct / 100)
+            self._log_equity(wallet, unreal, raw, D("0"), raw, initial_target, force_income)
+            return raw, pct, initial_target, now
 
         st = self.state
         target = D(str(st["target"]))
@@ -263,6 +285,7 @@ class LiveProfitLock:
             st["cashflow_total"] = "0"
             self._save(st)
             self._record_daily_equity(raw, now)
+            self._log_equity(wallet, unreal, raw, D("0"), raw, target, force_income)
             return raw, pct, target, now
         previous = int(st.get("cashflow_checked_ms") or 0)
         if previous < base or now_ms - previous > 6 * 24 * 3600 * 1000:
@@ -275,6 +298,7 @@ class LiveProfitLock:
             if adjusted <= 0:
                 raise ValueError("INVALID_ADJUSTED_EQUITY")
             self._record_daily_equity(adjusted, now)
+            self._log_equity(wallet, unreal, raw, raw-adjusted, adjusted, target, force_income)
             return adjusted, pct, target, now
         # Re-read five minutes to absorb late-arriving income records.
         start = max(base + 1, previous - 300000)
@@ -315,6 +339,7 @@ class LiveProfitLock:
         if adjusted <= 0:
             raise ValueError("INVALID_ADJUSTED_EQUITY")
         self._record_daily_equity(adjusted, now)
+        self._log_equity(wallet, unreal, raw, total, adjusted, target, force_income)
         return adjusted, pct, target, now
 
     def _positions(self):
@@ -870,6 +895,12 @@ class LiveProfitLock:
                     self._save(st)
                     self.ex.log("[PROFIT CYCLE] operator target held until close: 1170 USDT; 2026-11-30")
                 new, hit = observe(st, equity, instant)
+                self._diagnostic(
+                    f"[PROFIT TARGET DECISION] phase={st['phase']}; "
+                    f"adjusted_equity={equity}; target={st['target']}; "
+                    f"delta={equity-D(str(st['target']))}; hit={int(hit)}; "
+                    f"completed={st.get('completed_cycles', 0)}"
+                )
                 if hit:
                     self._block()
                     # Trigger and lock persist before any network mutations.
@@ -919,6 +950,11 @@ class LiveProfitLock:
                 self._block()
             st = self.state or {"phase": "ERROR_LOCK", "target": None}
             st["monitor_error"] = type(err).__name__ + ": " + str(err)[:120]
+            self._diagnostic(
+                f"[PROFIT MONITOR ERROR] phase={st.get('phase')}; "
+                f"target={st.get('target')}; error_type={type(err).__name__}; "
+                f"api_code={getattr(err, 'code', None)}"
+            )
             self._save(st)
             if st.get("phase") == "WAIT_TARGET" and not self.ex.state.get("paused") and not self.ex.state.get("halt"):
                 self.ex.enabled.set()

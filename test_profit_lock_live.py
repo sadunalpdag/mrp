@@ -213,6 +213,24 @@ class LiveLockTests(unittest.TestCase):
         self.assertEqual(self.ctrl.state["phase"], "WAIT_TARGET")
         self.assertEqual(self.ctrl.state["cashflow_total"], "100")
 
+    def test_profit_comparison_diagnostic_records_cashflow_and_decision(self):
+        logs = []
+        self.ex.log = logs.append
+        self.ctrl.step()
+        self.advance()
+        self.ex.broker.balance = Decimal("900")
+        self.ex.broker.income = [{
+            "incomeType": "TRANSFER", "asset": "USDT", "time": int(self.clock[0]*1000),
+            "income": "100", "tranId": 123
+        }]
+        self.ctrl.step()
+        self.assertTrue(any("raw_equity=900" in x and "net_transfers=100" in x
+                            and "adjusted_equity=800" in x and "force_income=1" in x
+                            for x in logs))
+        self.assertTrue(any("[PROFIT TARGET DECISION]" in x and "hit=0" in x
+                            and "adjusted_equity=800" in x for x in logs))
+        self.assertEqual(self.ex.broker.writes, [])
+
     def test_income_history_every_ten_minutes_but_equity_still_checked(self):
         seen = []
         original = self.ex.broker.request
