@@ -1,7 +1,7 @@
 import unittest
 import tempfile
 from unittest.mock import patch
-from stock_bull_flag_paper import levels, simulate, database, record_scan, key
+from stock_bull_flag_paper import levels, simulate, database, record_scan, key, scan_rows, tickerdb_snapshot, tickerdb_only
 
 class PaperTest(unittest.TestCase):
     def test_render_key_name(self):
@@ -30,6 +30,45 @@ class PaperTest(unittest.TestCase):
                              [102.5,105,107.5,110])
             self.assertEqual(db.execute("SELECT matched FROM scans").fetchone()[0],1)
             db.close()
+    def test_tickerdb_search_filter_and_pagination(self):
+        day = "2026-12-03"
+        with patch("stock_bull_flag_paper.get_json", side_effect=[
+            {"plan":"Free", "usage":{"monthly_requests_remaining":200}},
+            {"date":None,"row_dates_by_asset_class":{"stock":day},"results":[{"ticker":"AAPL"}],"has_more":True,"next_offset":1},
+            {"date":day,"results":[{"ticker":"MSFT"}],"has_more":False}]) as call:
+            self.assertEqual(len(scan_rows(day)),2)
+            import json
+            params = call.call_args_list[1].args[2]
+            self.assertNotIn("asset_class",params)
+            self.assertIn({"field":"asset_class","op":"eq","value":"stock"},json.loads(params["filters"]))
+            self.assertEqual(call.call_args_list[2].args[2]["offset"],1)
+    def test_tickerdb_snapshot_cached(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",{"DATA_DIR":d}):
+            db=database()
+            with patch("stock_bull_flag_paper.scan_rows",return_value=[{"ticker":"AAPL"}]) as call:
+                self.assertEqual(tickerdb_snapshot(db,"2026-12-03"),tickerdb_snapshot(db,"2026-12-03"))
+                call.assert_called_once()
+            db.close()
+    def test_tickerdb_only_step_does_not_call_binance(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from stock_bull_flag_paper import step, NY
+        day = datetime(2026,12,4,7,tzinfo=NY)
+        today_cal = SimpleNamespace(empty=False, iloc=[{"market_open":datetime(2026,12,4,14,30,tzinfo=timezone.utc)}])
+        prev_cal = SimpleNamespace(index=[datetime(2026,12,3)])
+        with tempfile.TemporaryDirectory() as d, patch.dict("os.environ",{"DATA_DIR":d,"STOCK_BULL_FLAG_TICKERDB_ONLY":"1"}), \
+             patch("stock_bull_flag_paper.session_schedule",side_effect=[today_cal,prev_cal]), \
+             patch("stock_bull_flag_paper.scan_rows",return_value=[{"ticker":"AAPL"}]), \
+             patch("stock_bull_flag_paper.binance_symbols") as binance, patch("stock_bull_flag_paper.sheet"):
+            step(day)
+            binance.assert_not_called()
+            db=database()
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM paper").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM scans").fetchone()[0],0)
+            db.close()
+    def test_test_only_defaults(self):
+        with patch.dict("os.environ",{},clear=True): self.assertTrue(tickerdb_only())
+        with patch.dict("os.environ",{"STOCK_BULL_FLAG_TICKERDB_ONLY":"0"}): self.assertFalse(tickerdb_only())
     def test_invalid(self):
         with self.assertRaises(ValueError): levels(100,99)
 

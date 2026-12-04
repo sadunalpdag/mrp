@@ -56,7 +56,23 @@ def simulate(entry, bars):
 def get_json(url, headers, params=None):
     import requests
     response = requests.get(url, headers=headers, params=params, timeout=15)
+    endpoint = url.rsplit("/", 1)[-1]
+    if not response.ok:
+        # Never log headers, API keys, account email or arbitrary response bodies.
+        try:
+            error = response.json().get("error", {})
+            kind = str(error.get("type", "unknown"))
+            if not kind.replace("_", "").isalnum() or len(kind) > 80:
+                kind = "unknown"
+            message = str(error.get("message", "")).replace(key() or "\0", "[REDACTED]")
+            message = " ".join(message.split())[:240]
+        except (ValueError, AttributeError, TypeError):
+            kind, message = "non_json", ""
+        LOG.warning("[STOCK BULL FLAG TICKERDB] endpoint=%s HTTP=%s error_type=%s message=%s",
+                    endpoint, response.status_code, kind, message)
     response.raise_for_status()
+    print("[STOCK BULL FLAG TICKERDB] endpoint=%s HTTP=%s" %
+          (endpoint, response.status_code), flush=True)
     return response.json()
 
 def binance_symbols():
@@ -79,21 +95,52 @@ def binance_symbols():
 
 def scan_rows(day):
     result = []
-    for offset in range(0, 10001, 250):
-        data = get_json("https://api.tickerdb.com/v1/search",
-                        {"Authorization": "Bearer "+key()},
+    offset = 0
+    headers = {"Authorization": "Bearer "+key()}
+    account = get_json("https://api.tickerdb.com/v1/account", headers)
+    print("[STOCK BULL FLAG TICKERDB] account verified plan=%s credits_remaining=%s" %
+          (account.get("plan"), account.get("usage", {}).get("monthly_requests_remaining")), flush=True)
+    while offset <= 10000:
+        data = get_json("https://api.tickerdb.com/v1/search", headers,
                         {"timeframe":"daily", "date":day, "adjustment":"raw",
-                         "asset_class":"stock", "sort_by":"ticker", "sort_direction":"asc",
-                         "filters":json.dumps([{"field":"pattern_bull_flag_state","op":"in",
-                                                  "value":["immature","mature"]}]),
-                         "fields":",".join(FIELDS), "limit":250, "offset":offset})
-        if data.get("date") != day or not isinstance(data.get("results"), list):
+                         "sort_by":"ticker", "sort_direction":"asc",
+                         "filters":json.dumps([{"field":"asset_class","op":"eq","value":"stock"},
+                                               {"field":"pattern_bull_flag_state","op":"in",
+                                                "value":["immature","mature"]}]),
+                         "fields":",".join(FIELDS), "limit":100, "offset":offset})
+        stock_date = (data.get("row_dates_by_asset_class") or {}).get("stock", data.get("date"))
+        if stock_date != day or not isinstance(data.get("results"), list):
             raise ValueError("stale or invalid TickerDB snapshot")
         rows = data["results"]
         result.extend(rows)
-        if len(rows) < 250:
+        if data.get("has_more") is False:
             return result
+        if data.get("has_more") is not True:
+            raise ValueError("missing TickerDB pagination metadata")
+        next_offset = data.get("next_offset")
+        if not isinstance(next_offset, int) or next_offset <= offset:
+            raise ValueError("invalid TickerDB pagination")
+        offset = next_offset
     raise ValueError("Incomplete TickerDB pagination")
+
+def tickerdb_snapshot(db, day):
+    cache_key = "tickerdb_snapshot:" + day
+    cached = db.execute("SELECT v FROM meta WHERE k=?", (cache_key,)).fetchone()
+    if cached is not None:
+        return json.loads(cached[0])
+    rows = scan_rows(day)
+    db.execute("INSERT INTO meta(k,v) VALUES(?,?)", (cache_key, json.dumps(rows)))
+    dirty(db)
+    db.commit()
+    print("[STOCK BULL FLAG TICKERDB] scan saved date=%s candidates=%d immature=%d mature=%d" %
+          (day, len(rows), sum(r.get("pattern_bull_flag_state") == "immature" for r in rows),
+           sum(r.get("pattern_bull_flag_state") == "mature" for r in rows)), flush=True)
+    print("[STOCK BULL FLAG TICKERDB] sample=" + ",".join(str(r.get("ticker","")) for r in rows[:30]), flush=True)
+    return rows
+
+def tickerdb_only():
+    # Temporary paper-only diagnostic mode; explicit 0 restores Binance matching.
+    return os.getenv("STOCK_BULL_FLAG_TICKERDB_ONLY", "1") == "1"
 
 def database():
     root = Path(os.getenv("DATA_DIR", "/data"))
@@ -209,6 +256,13 @@ def sheet(db):
         stats.append([scan["session"],scan["source"],scan["count"],scan["matched"],
                       sum(counts.get(k,0) for k in ("TP","AMBIGUOUS","OPEN_EOD")),
                       *[counts.get(k,0) for k in ("TP","AMBIGUOUS","NO_ENTRY","OPEN_EOD","WAITING")]])
+    if tickerdb_only():
+        completed = {r[0] for r in db.execute("SELECT source FROM scans")}
+        for cached in db.execute("SELECT k,v FROM meta WHERE k LIKE 'tickerdb_snapshot:%' ORDER BY k DESC"):
+            source = cached[0].split(":", 1)[1]
+            if source not in completed:
+                stats.append(["TEST ONLY", source, len(json.loads(cached[1])), "NOT TESTED",
+                              "", "", "", "", "", ""])
     performance = [["Level","Planned","Filled","TP","Ambiguous","Not entered",
                     "Open EOD","Pending","TP / filled (%)"]]
     for i in range(1,5):
@@ -241,11 +295,16 @@ def step(now=None):
                                         (now.date()-timedelta(days=1)).isoformat())
                 source = prev.index[-1].date().isoformat()
                 try:
-                    symbols = binance_symbols()
-                    rows = scan_rows(source)
-                    record_scan(db,today,source,rows,symbols,now.isoformat())
-                    print("[STOCK BULL FLAG] daily scan saved for %s candidates=%d matched=%d" %
-                          (today,len(rows),db.execute("SELECT matched FROM scans WHERE session=?",(today,)).fetchone()[0]),flush=True)
+                    rows = tickerdb_snapshot(db,source)
+                    if tickerdb_only():
+                        # Do not touch Binance or create any paper entry during this test.
+                        if db.execute("SELECT v FROM meta WHERE k='dirty'").fetchone()[0] == "1":
+                            print("[STOCK BULL FLAG TICKERDB] TEST ONLY: Binance skipped, candidates=%d" % len(rows), flush=True)
+                    else:
+                        symbols = binance_symbols()
+                        record_scan(db,today,source,rows,symbols,now.isoformat())
+                        print("[STOCK BULL FLAG] daily scan saved for %s candidates=%d matched=%d" %
+                              (today,len(rows),db.execute("SELECT matched FROM scans WHERE session=?",(today,)).fetchone()[0]),flush=True)
                 except Exception as exc:
                     LOG.warning("[STOCK BULL FLAG] daily scan deferred: %s",type(exc).__name__)
         flag = db.execute("SELECT v FROM meta WHERE k='dirty'").fetchone()
