@@ -96,8 +96,10 @@ def _telegram(message):
                           data={"chat_id": chat, "text": message[:2000]}, timeout=12)
         r.raise_for_status()
         return bool(r.json().get("ok"))
-    except (requests.RequestException, ValueError):
-        LOG.warning("Bull Flag Telegram delivery failed")
+    except (requests.RequestException, ValueError) as exc:
+        response = getattr(exc, "response", None)
+        LOG.warning("Bull Flag Telegram delivery failed: status=%s type=%s",
+                    getattr(response, "status_code", None), type(exc).__name__)
         return False
 
 

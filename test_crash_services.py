@@ -527,6 +527,31 @@ class NightTests(unittest.TestCase):
         self.enter(v2_sent=False); self.enter(symbol='龙虾USDT')
         self.assertFalse(self.b.buys)
 
+    def test_informational_delivery_outage_does_not_block_second_symbol(self):
+        self.deliver.return_value = {'ok': False, 'error': 'HTTP_429'}
+        self.enter()
+        self.assertEqual(len(self.b.buys), 1)
+        self.e.deliver_pending()
+        self.assertTrue(self.e.state['outbox'])
+        self.assertFalse(any(x.get('blocks_entries', True) for x in self.e.state['outbox']))
+        self.enter(signal_id='other', symbol='BUSDT')
+        self.assertEqual(len(self.b.buys), 2)
+        self.assertEqual(len(self.b.tps), 2)
+
+    def test_legacy_information_migrates_but_real_safety_survives_restart(self):
+        self.e.state['outbox'] = [
+            {'text': 'ℹ️ OTOMATİK İŞLEM | AUSDT\nGiriş emri dolmadan kapandı.',
+             'retry_at': 0, 'blocks_entries': True},
+            {'text': '⚠️ TP KONTROLÜ | BUSDT', 'retry_at': 0, 'blocks_entries': True},
+        ]
+        self.e.save()
+        self.e.guard.close()
+        self.e = self.make()
+        self.assertFalse(self.e.state['outbox'][0]['blocks_entries'])
+        self.assertTrue(self.e.state['outbox'][1]['blocks_entries'])
+        self.enter()
+        self.assertFalse(self.b.buys)
+
     def test_failed_alert_blocks_new_entry_then_retries(self):
         self.e.alert('test'); self.deliver.return_value={'ok':False}
         self.e.step(); self.enter(); self.assertFalse(self.b.buys)

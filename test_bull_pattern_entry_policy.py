@@ -21,14 +21,14 @@ class BullExecutionTests(unittest.TestCase):
     def cand(self, status="near", position=.8, kind="bull-flag", tf="15m", age=0, ident="a"*32):
         return policy.new_candidate(ident, "AUSDT", kind, tf, status, position, self.now-age)
 
-    def test_default_off_never_submits(self):
-        self.assertEqual(policy.BULL_REAL_TRADING_ENABLED, 0)
-        cb = Mock()
-        policy.set_submitter(cb)
-        self.assertFalse(policy.offer(self.cand(), self.now))
-        cb.assert_not_called()
-        self.executor.enter(dict(self.cand(), bull_notification_delivered=True), self.now)
-        self.assertEqual(self.broker.buys, [])
+    def test_switch_off_never_submits(self):
+        with patch.object(policy, "BULL_REAL_TRADING_ENABLED", 0):
+            cb = Mock()
+            policy.set_submitter(cb)
+            self.assertFalse(policy.offer(self.cand(), self.now))
+            cb.assert_not_called()
+            self.executor.enter(self.cand(), self.now)
+            self.assertEqual(self.broker.buys, [])
 
     def test_first_signal_filter(self):
         for status, pos, kind, tf, age, expect in [
@@ -67,11 +67,26 @@ class BullExecutionTests(unittest.TestCase):
     def test_forming_half_size_one_percent_tp(self):
         self._run_fake("forming", 250)
 
-    def test_no_notification_no_queue(self):
+    def test_failed_telegram_does_not_prevent_buy_or_tp(self):
+        self.executor.deliver.return_value = {"ok": False, "error": "HTTP_429"}
+        with patch.object(policy, "BULL_REAL_TRADING_ENABLED", 1):
+            self.assertTrue(self.executor.submit_bull(self.cand()))
+            self.executor.deliver.assert_not_called()
+            candidate, observed = self.executor.queue.get_nowait()
+            self.executor.enter(candidate, observed)
+            self.assertEqual(len(self.broker.buys), 1)
+            self.assertEqual(len(self.broker.tps), 1)
+            self.executor.deliver_pending()
+            self.assertTrue(self.executor.state["outbox"])
+            self.assertFalse(any(x.get("blocks_entries", True) for x in self.executor.state["outbox"]))
+
+    def test_real_safety_alert_still_blocks(self):
+        self.executor.alert("Safety TP unverified")
         self.executor.deliver.return_value = {"ok": False}
         with patch.object(policy, "BULL_REAL_TRADING_ENABLED", 1):
-            self.assertFalse(self.executor.submit_bull(self.cand()))
-        self.assertTrue(self.executor.queue.empty())
+            self.assertTrue(self.executor.submit_bull(self.cand()))
+            candidate, observed = self.executor.queue.get_nowait()
+            self.executor.enter(candidate, observed)
         self.assertEqual(self.broker.buys, [])
 
     def test_profit_lock_blocks(self):

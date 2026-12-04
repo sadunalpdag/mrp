@@ -99,17 +99,20 @@ class CrashV2Tests(unittest.TestCase):
         env["_crash_send_pending"](state, 105)
         receipt.assert_not_called()
 
-    def test_gtc_submission_once_after_successful_candidate_delivery(self):
+    def test_gtc_submission_once_before_candidate_delivery(self):
         env, receipt = self._delivery_context()
         executor = Mock(); env['_CRASH_NIGHT'] = executor
         state, record = self._candidate()
+        receipt.side_effect = lambda _: (executor.submit.assert_called_once() or
+            {"ok": True, "attempt_at": 100, "accepted_at": 101, "message_id": 42})
         env['_crash_send_pending'](state,105)
         env['_crash_send_pending'](state,110)
         executor.submit.assert_called_once()
         submitted, observed = executor.submit.call_args.args
-        self.assertTrue(submitted['v2_sent'])
+        self.assertFalse(submitted['v2_sent'])
         self.assertEqual(submitted['tracking_status'],'WAIT_ENTRY')
-        self.assertEqual(observed,101)
+        self.assertEqual(observed,100)
+        self.assertTrue(submitted['v2_live_dispatched'])
 
     def test_risk_size_policy_queues_zero_one_two_three_but_not_four(self):
         from crash_failure_shadow import entry_block_reason, position_fraction
@@ -146,13 +149,17 @@ class CrashV2Tests(unittest.TestCase):
         executor.submit.assert_not_called()
         self.assertIn('Son 4 saatte 4 yeni dip', receipt.call_args.args[0])
 
-    def test_failed_signal_delivery_never_submits_gtc(self):
+    def test_failed_signal_delivery_does_not_prevent_gtc_submission(self):
         env, receipt = self._delivery_context()
         executor=Mock();env['_CRASH_NIGHT']=executor
         receipt.return_value={'ok':False,'error':'NETWORK','ambiguous':True}
         state, record=self._candidate()
         env['_crash_send_pending'](state,105)
-        executor.submit.assert_not_called()
+        executor.submit.assert_called_once()
+        self.assertTrue(record['v2_live_dispatched'])
+        self.assertFalse(record['v2_sent'])
+        env['_crash_send_pending'](state, 110)
+        executor.submit.assert_called_once()
 
     def test_qualified_candidate_alert_before_any_entry(self):
         env, receipt = self._delivery_context()

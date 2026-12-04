@@ -1,7 +1,7 @@
 """Opt-in night executor. Importing this module never sends an order.
 
 The caller supplies an exchange adapter and explicitly enables live operation.
-Only fresh, Telegram-acknowledged candidates can be submitted.
+Only fresh, strategy-qualified candidates can be submitted.
 """
 import fcntl
 import hashlib
@@ -384,6 +384,19 @@ class BinanceBroker:
             **self.close_params(position_side)))
 
 
+# Known informational alerts from older deploys must not become safety locks.
+_INFORMATIONAL_PREFIXES = (
+    '✅ OTOMATİK TP DOLDU | ',
+    '✅ OTOMATİK GİRİŞ + TP DOĞRULANDI | ',
+    '⏳ ALIŞ LİMİTİ BEKLİYOR | ',
+    'ℹ️ OTOMATİK İŞLEM | ',
+    '⏳ OTOMATİK ALIŞ GÖNDERİLMEDİ | ',
+    'ℹ️ 8 SAATLİK ALIŞ TAKİBİ | ',
+    '✅ KARMA İŞLEM KİLİDİ TEMİZLENDİ | ',
+    '✅ TP EMRİ DOĞRULANDI | ',
+)
+
+
 class NightExecutor:
     def __init__(self, directory, broker, deliver, log, clock=time.time, enabled=False, max_daily=20, manual_tp=False):
         self.broker, self.deliver, self.log, self.clock = broker, deliver, log, clock
@@ -401,6 +414,9 @@ class NightExecutor:
                     raise ValueError('INVALID_EXECUTOR_STATE')
             elif os.path.exists(marker):
                 raise ValueError('EXECUTOR_STATE_MISSING')
+            for item in self.state['outbox']:
+                if isinstance(item, dict) and str(item.get('text', '')).startswith(_INFORMATIONAL_PREFIXES):
+                    item['blocks_entries'] = False
             self.state.pop('unverified_day', None)
             self.state.setdefault('symbol_quarantine', {})
             if not isinstance(self.state['symbol_quarantine'], dict):
@@ -718,6 +734,8 @@ class NightExecutor:
         return result['message']
 
     def alert(self, text, blocks_entries=True):
+        if text.startswith(_INFORMATIONAL_PREFIXES):
+            blocks_entries = False
         self.state['outbox'].append({'text': text, 'retry_at': 0, 'blocks_entries': bool(blocks_entries)})
         self.save()
 
@@ -1444,16 +1462,27 @@ class NightExecutor:
     def deliver_pending(self):
         if not self.state['outbox']:
             return
-        item = self.state['outbox'][0]
-        if self.clock() < item['retry_at']:
+        ready = [(idx, item) for idx, item in enumerate(self.state['outbox'])
+                 if self.clock() >= item['retry_at']]
+        if not ready:
             return
+        index, item = min(ready, key=lambda pair: not pair[1].get('blocks_entries', True))
         item['retry_at'] = self.clock()+300
         self.save()
-        receipt = self.deliver(item['text'])
-        if receipt.get('ok'):
-            self.state['outbox'].pop(0)
+        try:
+            receipt = self.deliver(item['text'])
+        except Exception as error:
+            self.log(f'[CRASH TELEGRAM DELIVERY] error={type(error).__name__}; queued=1')
+            return
+        if isinstance(receipt, dict) and receipt.get('ok'):
+            self.state['outbox'].pop(index)
             self.save()
-        # An unacknowledged alert blocks new entries until delivery succeeds.
+        else:
+            error = str(receipt.get('error', 'UNKNOWN')) if isinstance(receipt, dict) else 'INVALID_RECEIPT'
+            # Only status/type, never raw request URL or token.
+            code = error.split(':', 1)[0].split(' ', 1)[0]
+            self.log(f'[CRASH TELEGRAM DELIVERY] error={code if re.fullmatch(r"[A-Za-z0-9_]+", code) else "UNKNOWN"}; queued=1')
+        # Only an unacknowledged safety alert blocks new entries.
 
     def _deliver_skip_notice(self, message):
         """Informational only: never persist as an entry-blocking safety alert."""
@@ -1525,16 +1554,16 @@ class NightExecutor:
         symbol = record.get('symbol', 'UNKNOWN')
         if self.profit_lock.entries_blocked():
             self.entry_skip(symbol, 'PROFIT_TARGET_LOCK')
-            return
+            return False
         if symbol in self.profit_lock.closing_symbols():
             self.entry_skip(symbol, 'PROFIT_CLOSING_SYMBOL')
-            return
+            return False
         if not self.enabled.is_set():
             self.entry_skip(symbol, 'AUTO_OFF')
-            return
+            return False
         if observed_at < self.armed_at:
             self.entry_skip(symbol, 'SIGNAL_BEFORE_ARM')
-            return
+            return False
         try:
             self.queue.put_nowait((dict(record), observed_at))
             # Only the original age-limited candidate pauses optional data
@@ -1542,8 +1571,10 @@ class NightExecutor:
             self.entry_priority_until = max(
                 self.entry_priority_until,
                 min(float(observed_at) + 120, self.clock() + 120))
+            return True
         except queue.Full:
             self.entry_skip(symbol, 'QUEUE_FULL')
+            return False
 
     def submit_bull(self, record):
         """New Bull candidates share the single existing account entry queue."""
@@ -1551,15 +1582,9 @@ class NightExecutor:
             return False
         if not self.enabled.is_set():
             return False
-        label = "MORNING STAR" if record["strategy"] == bull_entry.MORNING_STAR_STRATEGY else "BULL FLAG"
-        receipt = self.deliver(f"🚩 {label} OTOMATİK ADAY | {record['symbol']}\n"
-                               f"{record['tf']} | {record['initial_status']} | Position: {record['initial_position']}")
-        if not isinstance(receipt, dict) or receipt.get("ok") is not True:
-            return False
-        if bull_entry.fraction(record, self.clock()) is None:
-            return False
-        self.submit(dict(record, bull_notification_delivered=True), record["created_at"])
-        return True
+        # No Telegram request on the scanner or entry path. The executor
+        # publishes its confirmed BUY/TP or rejection outcome separately.
+        return self.submit(record, record["created_at"])
 
     def enter(self, record, observed_at):
         from crash_policy import supported_symbol
@@ -1580,9 +1605,9 @@ class NightExecutor:
             'SIGNAL_EXPIRED' if not 0 <= now-observed_at <= 120 or observed_at < self.started else
             'SIGNAL_CANDIDATE_EXPIRED' if isinstance(record.get('created_at'), (int, float))
                 and not 0 <= now-record['created_at'] <= 120 else
-            'BULL_DISABLED_OR_INVALID' if is_bull and (not bull_entry.strategy_enabled(record) or record.get('bull_notification_delivered') is not True or bull_entry.fraction(record, now) is None) else
+            'BULL_DISABLED_OR_INVALID' if is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, now) is None) else
             'V2_NOT_APPROVED' if not is_bull and (record.get('v2_status') != 'STRONG_V2'
-                or record.get('v2_sent') is not True) else
+                or (record.get('v2_sent') is not True and record.get('v2_live_dispatched') is not True)) else
             'TRACKING_INACTIVE' if not is_bull and record.get('tracking_status') not in ('WAIT_ENTRY', 'OPEN') else
             'DUPLICATE_SIGNAL' if sid in self.state['orders'] else None)
         if reason:
@@ -2250,12 +2275,14 @@ class NightExecutor:
                 if error.code != '-1003':
                     raise
                 self.log('[CRASH API COOLDOWN] eski giriş taraması ertelendi')
-        self.deliver_pending()
+        if any(item.get('blocks_entries', True) for item in self.state['outbox']):
+            self.deliver_pending()
         # Never sleep inside the executor: maintain account WS, TP and
         # protective polls while waiting for a safe next-minute preflight.
         # Existing TP protection and housekeeping above are unaffected by
         # once-daily sizing or a missing closing-equity observation.
         if self.auto_sizing_pending or self.profit_lock.entries_blocked():
+            self.deliver_pending()
             return
         now = self.clock()
         due = [(sid, retry) for sid, retry in self.preflight_retries.items()
@@ -2281,6 +2308,7 @@ class NightExecutor:
         try:
             record, observed_at = self.queue.get_nowait()
         except queue.Empty:
+            self.deliver_pending()
             return
         self.enter(record, observed_at)
 

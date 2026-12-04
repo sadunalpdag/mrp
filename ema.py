@@ -6561,8 +6561,25 @@ def _crash_telegram_receipt(message):
 
 
 def _crash_send_pending(state, now):
-    """Send qualified candidates immediately, before any simulated entry."""
+    """Dispatch qualified live candidates; Telegram delivery is informational."""
     from crash_policy import supported_symbol
+    # Dispatch fresh qualified candidates independently of notification delivery.
+    # Persist the one-shot marker before enqueue; never replay an old BUY.
+    executor = globals().get('_CRASH_NIGHT')
+    if executor is not None:
+        from crash_failure_shadow import entry_block_reason
+        for record in state["history"]:
+            if (not supported_symbol(record.get("symbol")) or
+                    record.get("v2_delivery_phase") != "CANDIDATE" or
+                    record.get("v2_status") != "STRONG_V2" or record.get("v2_sent") or
+                    record.get("v2_live_dispatched") or
+                    record.get("tracking_status") not in ("WAIT_ENTRY", "OPEN") or
+                    not 0 <= now - record["created_at"] <= CRASH_LIVE_ENTRY_TTL_SECONDS or
+                    entry_block_reason(record) is not None):
+                continue
+            record["v2_live_dispatched"] = True
+            _crash_save_state(state)
+            executor.submit(dict(record), record["created_at"])
     for record in state["history"]:
         if (not supported_symbol(record.get("symbol")) or
                 record.get("v2_delivery_phase") != "CANDIDATE" or
@@ -6668,6 +6685,11 @@ def _crash_send_pending(state, now):
                         f'Otomatik GTC limit için risk bazlı tutar: {size_label}. '
                         'Yalnız aday 120 saniyeden genç kalır ve Binance güvenlik '
                         'kontrolleri geçerse alış DENENİR; sonuç ayrı mesajla bildirilir.')
+        if record.get("v2_live_dispatched"):
+            message = message.replace("Giriş henüz gerçekleşmedi; WebSocket ile sanal izleme.",
+                                      "WebSocket ile sanal izleme; gerçek emir sonucu ayrıdır.")
+            message = message.replace("Gerçek emir yok.",
+                                      "Otomatik emir adayının sonucu ayrı bildirilir.")
         receipt = _crash_telegram_receipt(message)
         monitor = globals().get('_CRASH_HEALTH')
         if monitor:
@@ -6693,30 +6715,6 @@ def _crash_send_pending(state, now):
                     _CRASH_AI.submit(record)
             except Exception as error:
                 log(f'[CRASH AI QUEUE ERR] {type(error).__name__}; V2 continues')
-            executor = globals().get('_CRASH_NIGHT')
-            if executor is not None:
-                from crash_failure_shadow import entry_block_reason
-                block_reason = entry_block_reason(record)
-                if block_reason is None:
-                    # The Telegram delivery is fresh, but the underlying market
-                    # candidate may not be. Never auto-buy an old snapshot.
-                    candidate_age = max(now, receipt['accepted_at']) - record['created_at']
-                    if 0 <= candidate_age <= CRASH_LIVE_ENTRY_TTL_SECONDS:
-                        executor.submit(record, receipt['accepted_at'])
-                    else:
-                        log(f"[CRASH AUTO ENTRY SKIP] {record['symbol']}; "
-                            f"reason=SIGNAL_CANDIDATE_EXPIRED; "
-                            f"candidate_age_s={candidate_age:.1f}; Telegram only")
-                        # Signal was delivered, but BUY was never enqueued.
-                        # Tell the operator why without blocking other coins.
-                        executor.entry_skip(record['symbol'],
-                                            'SIGNAL_CANDIDATE_EXPIRED')
-                elif block_reason in ('NEW_LOWS_4H_BLOCKED', 'NEW_LOWS_4H_MISSING'):
-                    from crash_failure_shadow import new_lows_4h_count
-                    log(f"[CRASH AUTO ENTRY SKIP] {record['symbol']}; reason={block_reason}; "
-                        f"new_lows_4h={new_lows_4h_count(record)}; threshold=4; Telegram + virtual tracking only")
-                # Four true risk flags, incomplete/legacy labels or dip gate: Telegram + virtual tracking only.
-                # NightExecutor.enter independently rechecks sizing and safety before real BUY.
         else:
             record["v2_delivery_status"] = ("UNKNOWN_DELIVERY" if receipt.get("ambiguous")
                                            else "SEND_FAILED_RETRY")
