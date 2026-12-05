@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
+from closed_trades_report import record_untracked_profit_close
 from fixed_profit_target import initial_state, observe, closing_verified, roll_after_midnight
 from profit_close_reconcile import normalize_positions, reconcile_close
 
@@ -736,6 +737,12 @@ class LiveProfitLock:
                         order["phase"] = "CLOSED_EXTERNALLY"
                         order["close_verification"] = "PROFIT_ONE_SHOT_LIVE_FLAT"
                         order["flat_confirmed_at"] = self.ex.clock()
+                # Reporting only: retain verified closures outside the auto-buy ledger.
+                # A reporting error must never interrupt the existing close watcher.
+                try:
+                    record_untracked_profit_close(self.ex.state, st, snap, self.ex.clock())
+                except Exception as error:
+                    self.ex.log(f"[CLOSED TRADES AUDIT] {type(error).__name__}")
                 self.ex.save()
         if all_done:
             if st.get("phase") != "DONE_DAY":
