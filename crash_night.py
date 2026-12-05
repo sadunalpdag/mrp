@@ -6,6 +6,7 @@ Only fresh, strategy-qualified candidates can be submitted.
 import fcntl
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -77,6 +78,41 @@ def plan(record, info, position_usdt='50', tp_pct='0.01'):
     if qty*entry < minimum:
         raise ValueError('MIN_NOTIONAL')
     return {'price': str(entry), 'tp': str(tp), 'quantity': str(qty)}
+
+
+def market_plan(record, info, position_usdt, tp_pct='0.01'):
+    """Size a market BUY from a reference quote, not a limit-price promise."""
+    p = plan(record, info, position_usdt, tp_pct)
+    filters = {f['filterType']: f for f in info['filters']}
+    market, limit = filters['MARKET_LOT_SIZE'], filters['LOT_SIZE']
+    steps = [D(str(f['stepSize'])) for f in (market, limit)]
+    if any(not x.is_finite() or x <= 0 for x in steps):
+        raise ValueError('INVALID_MARKET_LOT_SIZE')
+    scale = D(10) ** max(0, *(-x.as_tuple().exponent for x in steps))
+    step = D(math.lcm(*(int(x * scale) for x in steps))) / scale
+    qty = rounded(D(str(position_usdt)) / D(p['price']), step)
+    if qty <= 0 or any(qty < D(f['minQty']) or qty > D(f['maxQty'])
+                       for f in (market, limit)):
+        raise ValueError('MARKET_LOT_SIZE')
+    if qty * D(p['price']) < D(filters.get('MIN_NOTIONAL', {}).get('notional', '0')):
+        raise ValueError('MIN_NOTIONAL')
+    p['quantity'] = str(qty)
+    p['entry_kind'] = 'MARKET'
+    return p
+
+
+def verified_fill_price(entry):
+    """Use only the exchange's reported average or cumulative quote / fill."""
+    for key in ('avgPrice', 'cumQuote'):
+        try:
+            value = D(str(entry.get(key)))
+            if key == 'cumQuote':
+                value /= D(str(entry['executedQty']))
+            if value.is_finite() and value > 0:
+                return value
+        except (ValueError, ArithmeticError, TypeError, KeyError):
+            pass
+    return None
 
 
 ERROR_REASONS = {
@@ -374,6 +410,11 @@ class BinanceBroker:
                             {'symbol': symbol, 'origClientOrderId': client_id})
 
     def buy(self, symbol, p, client_id):
+        if p.get('entry_kind') == 'MARKET':
+            return self.request('POST', '/fapi/v1/order', dict(
+                symbol=symbol, side='BUY', type='MARKET', quantity=p['quantity'],
+                newClientOrderId=client_id, newOrderRespType='RESULT',
+                positionSide=p.get('position_side', 'BOTH')))
         return self.request('POST', '/fapi/v1/order', dict(symbol=symbol, side='BUY', type='LIMIT',
             timeInForce='IOC' if p.get('entry_kind') == 'IOC' else 'GTC', quantity=p['quantity'], price=p['price'], newClientOrderId=client_id,
             newOrderRespType='RESULT', positionSide=p.get('position_side', 'BOTH')))
@@ -1651,8 +1692,7 @@ class NightExecutor:
                 if not best_ask.is_finite() or best_ask <= 0:
                     raise ValueError('BULL_QUOTE_INVALID')
                 limit_price = rounded(best_ask, tick_size, True)
-                p = plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
-                p['entry_kind'] = 'IOC'
+                p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
                 p['bull_tp_tick_size'] = str(tick_size)
             else:
                 p = plan(record, info, target_usdt, tp_pct=tp_pct)
@@ -1741,7 +1781,7 @@ class NightExecutor:
         if is_bull:
             order.update(strategy=record['strategy'], initial_status=record['initial_status'],
                          initial_position=record['initial_position'])
-            p['entry_kind'] = 'IOC'
+            p['entry_kind'] = 'MARKET'
         self.state['orders'][sid] = order
         self.save()  # Persist before POST; unknown responses are never blindly retried.
         self.log(f'[{"BULL" if is_bull else "CRASH"} RISK SIZING] {symbol}; flags={"n/a" if is_bull else str(risk_count)+"/4"}; '
@@ -1912,6 +1952,20 @@ class NightExecutor:
                     return
                 if qty < 0 or qty > D(order['quantity']):
                     raise ValueError('INVALID_FILLED_QUANTITY')
+                if order.get('entry_kind') == 'MARKET':
+                    # WS events may omit average price. Query the original order
+                    # (never issue a second BUY) before computing the actual TP.
+                    avg = verified_fill_price(entry)
+                    if avg is None and ws_order is not None:
+                        confirmed = self.broker.order(symbol, order['entry_id'])
+                        if (confirmed.get('status') != status
+                                or D(str(confirmed['executedQty'])) != qty):
+                            raise ValueError('MARKET_FILL_NOT_CONFIRMED')
+                        avg = verified_fill_price(confirmed)
+                    if avg is None:
+                        raise ValueError('MARKET_AVERAGE_PRICE_NOT_CONFIRMED')
+                    order['entry_avg_price'] = str(avg)
+                    order['tp'] = str(rounded(avg * D('1.01'), order['bull_tp_tick_size'], True))
                 order['filled_qty'] = str(qty)
                 try:
                     avg = D(str(entry.get('avgPrice')))
@@ -1919,7 +1973,7 @@ class NightExecutor:
                         order['entry_avg_price'] = str(avg)
                 except (ValueError, ArithmeticError, TypeError):
                     pass
-                if order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY):
+                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
                         avg = D(str(entry.get('avgPrice')))
@@ -1976,7 +2030,7 @@ class NightExecutor:
                     self.release_verified_tp(order)
                     self.save()
                     if first:
-                        self.alert(f'✅ OTOMATİK GİRİŞ + TP DOĞRULANDI | {symbol}\nMiktar: {order["filled_qty"]} | Giriş limit: {order["price"]}\nTP: {order["tp"]} | 10x | SL yok')
+                        self.alert(f'✅ OTOMATİK GİRİŞ + TP DOĞRULANDI | {symbol}\nMiktar: {order["filled_qty"]} | {("Giriş ort.: " + str(order.get("entry_avg_price"))) if order.get("entry_kind") == "MARKET" else ("Giriş limit: " + order["price"])}\nTP: {order["tp"]} | 10x | SL yok')
                 else:
                     raise ValueError('TP_NOT_ACTIVE')
         except Exception as error:
