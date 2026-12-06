@@ -395,7 +395,7 @@ def step():
                                 bull_entry.offer(bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
-                    print("[BULL PATTERN NEW] %s %s %s saved=%s" % (sym,tf,kind,ident),flush=True)
+                    print("[BULL PATTERN NEW] %s %s %s saved=%s status=%s position=%r" % (sym,tf,kind,ident,status,position),flush=True)
                     legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
                         "Durum: %s | Konum: %s\nAlt: %s | Üst: %s" %
                         (sym,tf,kind,status,position,lower,upper))

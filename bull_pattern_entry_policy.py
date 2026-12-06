@@ -127,10 +127,40 @@ def new_candidate(ident, symbol, kind, tf, status, position, observed_at):
 def set_submitter(callback):
     global _SUBMITTER
     _SUBMITTER = callback if any_enabled() else None
+    print("[FORMATION AUTO SUBMITTER] connected=%s" % (_SUBMITTER is not None), flush=True)
+
+
+def _offer_log(record, now, result, detail=""):
+    """Read-only diagnostic: no exchange call, state change or retry."""
+    fields = record if isinstance(record, dict) else {}
+    created = fields.get("created_at")
+    age = now - created if type(now) in (int, float) and type(created) in (int, float) else None
+    print("[FORMATION AUTO OFFER] symbol=%r strategy=%r tf=%r pattern=%r "
+          "status=%r position=%r signal_id=%r age_s=%r result=%s detail=%s" %
+          (fields.get("symbol"), fields.get("strategy"), fields.get("tf"),
+           fields.get("pattern"), fields.get("initial_status"),
+           fields.get("initial_position"), fields.get("signal_id"), age, result, detail),
+          flush=True)
 
 
 def offer(record, now):
     # No transport, order API or callback invocation when OFF.
-    if not strategy_enabled(record) or fraction(record, now) is None or _SUBMITTER is None:
+    if not strategy_enabled(record):
+        _offer_log(record, now, "REJECTED", "STRATEGY_DISABLED")
         return False
-    return bool(_SUBMITTER(dict(record)))
+    size = fraction(record, now)
+    if size is None:
+        _offer_log(record, now, "REJECTED", "POLICY_FILTER")
+        return False
+    if _SUBMITTER is None:
+        _offer_log(record, now, "REJECTED", "NO_SUBMITTER")
+        return False
+    _offer_log(record, now, "FILTER_PASSED", "fraction=" + str(size))
+    try:
+        accepted = bool(_SUBMITTER(dict(record)))
+    except Exception as exc:
+        _offer_log(record, now, "SUBMIT_ERROR", type(exc).__name__)
+        raise
+    _offer_log(record, now, "QUEUED" if accepted else "REJECTED",
+               "QUEUE_ACCEPTED" if accepted else "SUBMITTER_REJECTED")
+    return accepted
