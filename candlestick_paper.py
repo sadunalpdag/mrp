@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+import formation_paper_ohlcv as paper_candles
 import websocket
 
 LOG = logging.getLogger("candlestick_paper")
@@ -64,7 +65,7 @@ def _api(path, params=None):
 
 def _scan_quota_ok():
     # Detector boards cost 5 credits. Preserve headroom for existing MRP services
-    # and the final 8h OHLCV requests, rather than exhausting the shared key.
+    # rather than exhausting the shared key (8h outcomes use Binance).
     global _USAGE_AT, _USAGE
     if time.time() - _USAGE_AT > 300:
         _USAGE_AT = time.time()
@@ -172,7 +173,7 @@ def _observe_trades():
         try:
             with _db() as db:
                 symbols = sorted({r["symbol"].lower() for r in db.execute(
-                    "SELECT symbol FROM signals WHERE state='ACTIVE'")})
+                    "SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))})
             if not symbols:
                 time.sleep(5)
                 continue
@@ -186,7 +187,7 @@ def _observe_trades():
                     if time.monotonic() - last_check >= 5:
                         with _db() as db:
                             current = sorted({r["symbol"].lower() for r in db.execute(
-                                "SELECT symbol FROM signals WHERE state='ACTIVE'")})
+                                "SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))})
                         if current != symbols:
                             break
                         last_check = time.monotonic()
@@ -219,24 +220,10 @@ def _result(db, rec, now):
     end = (rec["deadline_ms"] // BAR) * BAR
     if end <= start:
         return False
-    data = _api(f"/public/ohlcv/binance-futures/{rec['symbol']}/15m",
-                {"from": start, "to": end - 1, "limit": 40})
-    if data.get("exchange") != "binance-futures" or data.get("symbol") != rec["symbol"] or data.get("timeframe") != "15m":
-        raise ValueError("OHLCV_WRONG_MARKET")
-    bars = []
-    for row in data.get("bars", []):
-        try:
-            t = int(row["openTime"])
-            e = int(row["closeTime"])
-            hi, lo, close = (_number(row.get(k)) for k in ("high", "low", "close"))
-            if start <= t < end and e == t + BAR - 1 and hi and lo and close and hi >= max(lo, close):
-                bars.append((t, hi, lo, close))
-        except (TypeError, ValueError, KeyError):
-            continue
-    bars = sorted({b[0]: b for b in bars}.values())
-    expected = (end - start) // BAR
-    if len(bars) != expected or any(b[0] != start + i * BAR for i, b in enumerate(bars)):
-        raise ValueError("OHLCV_INCOMPLETE")
+    raw, complete = paper_candles.window(rec["symbol"], start, end)
+    if not complete:
+        return False
+    bars = [(b[0], b[2], b[3], b[4]) for b in raw]
     historical_tp = next((b[0] + BAR - 1 for b in bars if b[1] >= rec["target"]), None)
     first_tp = rec["tp_ms"] or historical_tp
     hi = max(b[1] for b in bars)
@@ -248,7 +235,7 @@ def _result(db, rec, now):
                (first_tp, last, round((last / entry - 1) * 100, 5),
                 round((hi / entry - 1) * 100, 5),
                 round((lo / entry - 1) * 100, 5), len(bars),
-                "TP after entry assessed with closed 15m bars; first TP timestamp is candle close proxy",
+                "TP after entry assessed with Binance Futures closed 15m bars; first TP timestamp is candle close proxy",
                 rec["id"]))
     db.commit()
     _notify(f"📊 CANDLESTICK 8H SANAL SONUÇ\n{rec['symbol']} {rec['pattern']} {rec['tf']}\n"
@@ -301,8 +288,11 @@ def _archive(db, now):
     # Archive yesterday and recent days at/after Paris midnight. An archive
     # stays mutable until all cases from the date finish their full 8h review.
     today = datetime.fromtimestamp(now/1000, PARIS).date()
-    for days_ago in (1, 2):
-        day = (today - timedelta(days=days_ago)).isoformat()
+    recent = {(today - timedelta(days=n)).isoformat() for n in (1, 2)}
+    # Retry a prior unfinished archive even when low-priority data was deferred for days.
+    pending = {r["day"] for r in db.execute("SELECT day FROM archive_days WHERE done=0")}
+    for day in sorted(recent | pending):
+        days_ago = (today - datetime.fromisoformat(day).date()).days
         state = db.execute("SELECT done FROM archive_days WHERE day=?", (day,)).fetchone()
         if state and state["done"]:
             continue
@@ -345,8 +335,9 @@ def step():
                 LOG.warning("Candlestick 8h result pending for %s: %s", rec["symbol"], type(exc).__name__)
         _sheet(db)
         _archive(db, now)
-        # Freeze ALL detector calls once ten unique coins are active.
-        active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE'")}
+        # Freeze detector calls when ten unexpired paper positions are active.
+        # Expired cases awaiting low-priority history no longer consume slots.
+        active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
         if len(active) >= CAP:
             LOG.info("Candlestick capacity reached: %d; scan paused", len(active))
             return
@@ -420,3 +411,4 @@ def start():
     threading.Thread(target=_observe_trades, daemon=True, name="candlestick-paper-ws").start()
     threading.Thread(target=loop, daemon=True, name="candlestick-paper").start()
     return True
+
