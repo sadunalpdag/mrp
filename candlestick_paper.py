@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 import websocket
+import bybit_formation_detector as bybit_detector
 
 LOG = logging.getLogger("candlestick_paper")
 API = "https://api.coinbeacon.io"
@@ -46,6 +47,8 @@ def _db():
         sheet_dirty INTEGER DEFAULT 1)""")
     con.execute("""CREATE TABLE IF NOT EXISTS archive_days (
         day TEXT PRIMARY KEY, done INTEGER DEFAULT 0)""")
+    if "source" not in {r[1] for r in con.execute("PRAGMA table_info(signals)")}:
+        con.execute("ALTER TABLE signals ADD COLUMN source TEXT NOT NULL DEFAULT 'CoinBeacon'")
     con.commit()
     return con
 
@@ -98,7 +101,10 @@ def _ms(value):
 
 
 def _pattern(row, tf, now):
-    if not isinstance(row, dict) or row.get("exchange") != "binance-futures" or row.get("tf") != tf:
+    if (not isinstance(row, dict) or row.get("tf") != tf or not (
+            row.get("exchange") == "binance-futures" or
+            (bybit_detector.enabled(tf) and row.get("exchange") == "bybit-futures"
+             and row.get("source") == bybit_detector.VERSION))):
         return None
     item = row.get("item")
     if not isinstance(item, dict):
@@ -289,7 +295,7 @@ def _sheet(db):
                          x["close_8h"] or "", x["ret_pct"] if x["ret_pct"] is not None else "",
                          x["up_pct"] if x["up_pct"] is not None else "",
                          x["down_pct"] if x["down_pct"] is not None else "",
-                         x["bars"] or "", "CoinBeacon", x["notes"] or ""])
+                         x["bars"] or "", x["source"], x["notes"] or ""])
         tab.update(range_name="A1", values=rows)
         db.execute("UPDATE signals SET sheet_dirty=0")
         db.commit()
@@ -316,7 +322,7 @@ def _archive(db, now):
         records = [{k: x[k] for k in (
             "id","symbol","pattern","tf","entry_ms","entry","target",
             "deadline_ms","state","tp_ms","close_8h","ret_pct",
-            "up_pct","down_pct","bars")} for x in rows]
+            "up_pct","down_pct","bars","source")} for x in rows]
         try:
             from btc_hourly_direction import _r2_client
             client, bucket = _r2_client()
@@ -354,12 +360,17 @@ def step():
             if len(active) >= CAP:
                 break
             try:
-                if not _scan_quota_ok():
-                    break
-                data = _api("/public/detectors/candlesticks",
-                            {"exchange":"binance-futures","timeframe":tf,"quote":"USDT"})
-                if _USAGE is not None:
-                    _USAGE = (_USAGE[0] - 5, _USAGE[1] - 5)
+                is_bybit = bybit_detector.enabled(tf)
+                if is_bybit:
+                    data = bybit_detector.board("candlesticks", tf)
+                    now = int(time.time()*1000)
+                else:
+                    if not _scan_quota_ok():
+                        break
+                    data = _api("/public/detectors/candlesticks",
+                                {"exchange":"binance-futures","timeframe":tf,"quote":"USDT"})
+                    if _USAGE is not None:
+                        _USAGE = (_USAGE[0] - 5, _USAGE[1] - 5)
                 if data.get("kind") != "candlesticks" or data.get("timeframe") != tf:
                     raise ValueError("DETECTOR_WRONG_BOARD")
                 board = data.get("items", [])
@@ -380,13 +391,21 @@ def step():
                     # Do not create a historical entry from a stale board snapshot.
                     if now - anchor > 24*3_600_000:
                         continue
+                    if is_bybit:
+                        # Keep virtual entry and TP on Binance, not Bybit prices.
+                        from bull_pattern_research import _paper_market_price
+                        entry = _paper_market_price(symbol)
+                        if entry is None:
+                            continue
+                        now = int(time.time()*1000)
                     db.execute("""INSERT INTO signals (id,symbol,pattern,tf,anchor_ms,
-                                  entry_ms,entry,target,deadline_ms,state)
-                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE')""",
-                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON))
+                                  entry_ms,entry,target,deadline_ms,state,source)
+                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE',?)""",
+                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON,
+                                row.get("source", "CoinBeacon")))
                     db.commit()
                     active.add(symbol)
-                    if tf == "1h" and name == "Morning Star":
+                    if tf == "1h" and name == "Morning Star" and (not is_bybit or bybit_detector.live_enabled()):
                         try:
                             import bull_pattern_entry_policy as entries
                             candidate = entries.morning_candidate(
@@ -396,7 +415,7 @@ def step():
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
                     _notify(f"🟢 CANDLESTICK SANAL LONG\n{symbol} | {name} | {tf}\n"
                             f"Giriş: {entry:.9g} | TP %1: {entry*1.01:.9g}\n"
-                            f"8 saat takip | Aktif coin: {len(active)}/10")
+                            f"8 saat takip | Aktif coin: {len(active)}/10\nKaynak: {row.get('source', 'CoinBeacon')}")
             except Exception as exc:
                 LOG.warning("Candlestick scan %s failed: %s", tf, type(exc).__name__)
         _sheet(db)
