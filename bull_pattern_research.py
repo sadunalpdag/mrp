@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import formation_paper_ohlcv as paper_candles
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
 import bull_flag_video_shadow as video_shadow
@@ -180,17 +181,17 @@ def _video_shadow_followup(obj, budget):
         budget[0] -= 1
         cutoff = _closed(obj["first_ms"])
         try:
-            history, complete = legacy._bars(obj["symbol"], cutoff, 160)
+            history, complete = paper_candles.window(obj["symbol"], cutoff-160*STEP_MS, cutoff)
+            if not complete:
+                return
+            p["historical_source"] = paper_candles.SOURCE
             p["historical_15m"] = history
             p["historical_complete"] = complete
             p["video_shadow"] = video_shadow.setup(history, obj["tf"], obj["first_ms"])
         except Exception as exc:
             LOG.warning("Bull flag video history unavailable: %s", type(exc).__name__)
-            # Retry at 24h, without blocking the existing paper/real paths.
-            if not obj["outcome_24h"]:
-                return
-            p["video_shadow"] = {"version": video_shadow.VERSION,
-                                  "setup_status": "DATA_UNAVAILABLE"}
+            # Temporary lack of data is not a final result, even after 24h.
+            return
     m = p["video_shadow"]
     if p.get("complete_24h") and "outcome_8h" not in m:
         m["outcome_8h"] = video_shadow.outcome(
@@ -205,18 +206,19 @@ def _video_shadow_followup(obj, budget):
 
 
 def followups(db, now):
-    for row in db.execute("SELECT * FROM patterns WHERE archived=0 ORDER BY first_ms LIMIT 100").fetchall():
+    for row in db.execute("SELECT * FROM patterns WHERE archived=0 ORDER BY first_ms").fetchall():
         obj = dict(row)
         obj["payload"] = json.loads(obj["payload"])
         age = now - obj["first_ms"]
         if age >= EIGHT + STEP_MS and not obj["outcome_8h"]:
             try:
-                bars, _ = legacy._bars(obj["symbol"], obj["first_ms"]+EIGHT+STEP_MS,40)
-                bars = [b for b in bars if obj["first_ms"] <= b[0] < obj["first_ms"]+EIGHT]
+                start = ((obj["first_ms"] + STEP_MS-1)//STEP_MS)*STEP_MS
+                bars, _ = paper_candles.window(obj["symbol"], start, start+EIGHT)
                 obj["payload"]["candles_8h"] = bars
                 obj["payload"]["complete_8h"] = len(bars) == 32 and all(
                     b[0] - a[0] == STEP_MS for a, b in zip(bars, bars[1:]))
                 if obj["payload"]["complete_8h"]:
+                    obj["payload"]["candles_8h_source"] = paper_candles.SOURCE
                     obj["outcome_8h"] = _outcome(bars,obj["entry"],obj["target"],obj["entry_ms"])
                     _store(db,obj)
             except Exception as exc:
@@ -224,12 +226,18 @@ def followups(db, now):
         if age >= DAY + STEP_MS and not obj["outcome_24h"]:
             try:
                 # Fetch all closed 15m bars after discovery; 96 bars for 24 hours.
-                bars, complete = legacy._bars(obj["symbol"], obj["first_ms"]+DAY+STEP_MS,110)
-                bars = [b for b in bars if obj["first_ms"] <= b[0] < obj["first_ms"]+DAY]
+                start = ((obj["first_ms"] + STEP_MS-1)//STEP_MS)*STEP_MS
+                bars, complete = paper_candles.window(obj["symbol"], start, start+DAY)
                 obj["payload"]["candles_24h"] = bars
                 obj["payload"]["complete_24h"] = len(bars) == 96 and all(
                     b[0]-a[0] == STEP_MS for a,b in zip(bars,bars[1:]))
                 if obj["payload"]["complete_24h"]:
+                    obj["payload"]["candles_24h_source"] = paper_candles.SOURCE
+                    if not obj["outcome_8h"]:
+                        early = bars[:32]
+                        obj["payload"].update(candles_8h=early, complete_8h=True,
+                                              candles_8h_source=paper_candles.SOURCE)
+                        obj["outcome_8h"] = _outcome(early,obj["entry"],obj["target"],obj["entry_ms"])
                     obj["outcome_24h"] = _outcome(bars,obj["entry"],obj["target"],obj["entry_ms"])
                     obj["payload"]["result_24h"] = obj["outcome_24h"]
                     _store(db,obj)
@@ -245,12 +253,12 @@ def followups(db, now):
 
 def video_followups(db):
     # Run after discovery/entry notification, never in the real entry path.
-    # Limit new history calls and skip already completed research.
-    budget = [4]
+    # Enqueue bounded asynchronous history work, never synchronous API calls.
+    budget = [512]
     for row in db.execute("SELECT * FROM patterns WHERE archived=0 AND "
                           "tf IN ('15m','1h') AND kind='bull-flag' AND "
                           "(outcome_8h IS NOT NULL OR outcome_24h IS NOT NULL) "
-                          "ORDER BY first_ms LIMIT 150").fetchall():
+                          "ORDER BY first_ms").fetchall():
         obj = dict(row)
         obj["payload"] = json.loads(obj["payload"])
         p = obj["payload"]
@@ -319,7 +327,6 @@ def step():
     print("[BULL PATTERN SCAN] begin at_ms=%d" % now,flush=True)
     db=database()
     try:
-        followups(db,now)
         fresh=0
         for tf in FRAMES:
             try:
@@ -402,6 +409,7 @@ def step():
             except Exception as exc:
                 print("[BULL PATTERN SCAN ERROR] tf=%s error=%s detail=%s" % (tf,type(exc).__name__,str(exc)[:160]),flush=True)
                 LOG.warning("Bull patterns scan %s failed: %s",tf,type(exc).__name__)
+        followups(db,now)
         video_followups(db)
         _sheet(db)
         print("[BULL PATTERN SCAN] cycle finished new=%s" % fresh,flush=True)
@@ -428,3 +436,4 @@ def start():
             time.sleep(max(30,900-(time.time()%900)))
     threading.Thread(target=run,name="bull-pattern-research",daemon=True).start()
     return True
+
