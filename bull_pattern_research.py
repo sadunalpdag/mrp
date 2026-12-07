@@ -13,6 +13,7 @@ from pathlib import Path
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
 import bull_flag_video_shadow as video_shadow
+import bybit_formation_detector as bybit_detector
 
 LOG = logging.getLogger("bull_pattern_research")
 FRAMES = ("15m", "1h", "4h", "1d")
@@ -74,7 +75,9 @@ def extract(row, tf):
     sym = row.get("symbol", "")
     if kind not in ("bull-flag", "bull-pennant") or not isinstance(sym, str) or not sym.endswith("USDT"):
         return None
-    if row.get("exchange") != "binance-futures" or row.get("tf") != tf:
+    if (row.get("tf") != tf or not (row.get("exchange") == "binance-futures"
+            or (bybit_detector.enabled(tf) and row.get("exchange") == "bybit-futures"
+                and row.get("source") == bybit_detector.VERSION))):
         return None
     lower, upper = level(item.get("lower")), level(item.get("upper"))
     status = str(item.get("status") or "unknown").lower()
@@ -323,9 +326,13 @@ def step():
         fresh=0
         for tf in FRAMES:
             try:
-                data=legacy._api("/public/detectors/patterns",
-                    {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
-                     "type":"bull-flag,bull-pennant"})
+                is_bybit = bybit_detector.enabled(tf)
+                data = (bybit_detector.board("patterns", tf) if is_bybit else
+                        legacy._api("/public/detectors/patterns",
+                            {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
+                             "type":"bull-flag,bull-pennant"}))
+                if is_bybit:
+                    now = int(time.time()*1000)
                 observed_at = time.time()
                 if data.get("kind")!="patterns" or data.get("timeframe")!=tf:
                     raise ValueError("INVALID_COINBEACON_BOARD")
@@ -372,6 +379,7 @@ def step():
                     payload={"schema":"bull_patterns_learning_v2","id":ident,
                              "symbol":sym,"tf":tf,"kind":kind,
                              "first_ms":now,"original_pattern":item,
+                             "detector_source":raw.get("source", "COINBEACON"),
                              "initial_status":status,"entry_model":"SIGNAL_MARKET_V2",
                              "latest":latest,"observations":[latest],
                              "historical_15m":bars,"historical_complete":complete,
@@ -387,7 +395,7 @@ def step():
                          obj["target"],json.dumps(payload,separators=(",",":"))))
                     db.commit();fresh+=1
                     # Only a successfully persisted, never-before-seen formation.
-                    if inserted.rowcount == 1:
+                    if inserted.rowcount == 1 and (not is_bybit or bybit_detector.live_enabled()):
                         try:
                             if tf == "1h" and bull_entry.strategy_enabled({"strategy": bull_entry.BULL_1H_STRATEGY}):
                                 bull_entry.offer(bull_entry.hourly_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
@@ -397,8 +405,8 @@ def step():
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
                     print("[BULL PATTERN NEW] %s %s %s saved=%s status=%s position=%r" % (sym,tf,kind,ident,status,position),flush=True)
                     legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
-                        "Durum: %s | Konum: %s\nAlt: %s | Üst: %s" %
-                        (sym,tf,kind,status,position,lower,upper))
+                        "Durum: %s | Konum: %s\nAlt: %s | Üst: %s\nKaynak: %s" %
+                        (sym,tf,kind,status,position,lower,upper,raw.get("source", "COINBEACON")))
             except Exception as exc:
                 print("[BULL PATTERN SCAN ERROR] tf=%s error=%s detail=%s" % (tf,type(exc).__name__,str(exc)[:160]),flush=True)
                 LOG.warning("Bull patterns scan %s failed: %s",tf,type(exc).__name__)
