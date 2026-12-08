@@ -8779,6 +8779,13 @@ def _crash_bounce_worker():
     threading.Thread(target=_crash_trade_consumer,
                      name="crash-trade-consumer",daemon=True).start()
     _CRASH_WS_CACHE.start()
+    # Bull Bounce: separate public 5m feed; no broker, no live trading changes.
+    if os.getenv("BULL_BOUNCE_PAPER_ENABLED", "1") == "1":
+        try:
+            from bull_bounce import Observer
+            Observer(DATA_DIR, _CRASH_WS_CACHE.snapshot, lambda: dict(market), log).start()
+        except Exception as error:
+            log("[BULL BOUNCE START ERR] " + type(error).__name__)
     # Independent paper-only LLM-Auto-Trader adaptation, same ticker/candles.
     if os.getenv("LLM_AUTO_PAPER_ENABLED", "1") == "1":
         try:

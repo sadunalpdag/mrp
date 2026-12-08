@@ -4,6 +4,8 @@ on:
     branches: [master, feature/ai-top-gainers-4h, feature/ai-top-gainers-four-analysts-20261031]
     paths:
       - 'ema.py'
+      - 'bull_bounce.py'
+      - 'test_bull_bounce.py'
       - 'ai_top_gainers.py'
       - 'ai_market_agents.py'
       - 'test_ai_market_agents.py'
@@ -23,6 +25,8 @@ on:
     branches: [master]
     paths:
       - 'ema.py'
+      - 'bull_bounce.py'
+      - 'test_bull_bounce.py'
       - 'ai_top_gainers.py'
       - 'ai_market_agents.py'
       - 'test_ai_market_agents.py'
@@ -52,9 +56,9 @@ jobs:
         with:
           python-version: '3.11'
       - name: Check Python syntax
-        run: python -m py_compile structure_agent_monitor.py day_trader_ws_feed.py ai_top_gainers.py ai_market_agents.py ema.py crash_v2.py crash_history.py crash_live_v2.py crash_score_v3.py crash_context.py
+        run: python -m py_compile bull_bounce.py structure_agent_monitor.py day_trader_ws_feed.py ai_top_gainers.py ai_market_agents.py ema.py crash_v2.py crash_history.py crash_live_v2.py crash_score_v3.py crash_context.py
       - name: Run offline Crash Bounce tests
-        run: python -m unittest discover -p 'test_crash*.py' -v && python -m unittest test_day_trader_ws_feed test_structure_agent_monitor -v
+        run: python -m unittest discover -p 'test_crash*.py' -v && python -m unittest test_day_trader_ws_feed test_structure_agent_monitor test_bull_bounce -v
 
       - name: Run offline AI market research tests
         run: python -m unittest test_ai_top_gainers test_ai_market_agents -v
