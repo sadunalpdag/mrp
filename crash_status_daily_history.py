@@ -170,6 +170,19 @@ def _row(days, target, executor, income_value, income_note):
     btc_last = _money(day.get("btc_last"))
     opened, closed, count_note = _counts(executor, target)
     issues = []
+    # The raw balance includes deposits/withdrawals; legacy live balance
+    # deducts them. They cannot be compared as if measured in the same basis.
+    current_raw = day.get("source") == "LIVE_RAW"
+    previous_raw = previous.get("source") == "LIVE_RAW"
+    if current_raw != previous_raw and previous:
+        prev_peak = None
+        issues.append("sermaye ölçüm yöntemi değişti; önceki zirve karşılaştırması yok")
+    if day.get("prior_observation"):
+        issues.append("gerçek sermaye ölçümü gün içinde başladı; kısmi gün")
+    if previous.get("prior_observation") and current_raw and previous_raw:
+        issues.append("önceki zirve yalnız geçiş sonrası gözlemler")
+    if current_raw:
+        issues.append("gerçek sermaye değişimi yatırma/çekme dahil; net işlem K/Z ayrı")
     if low is None or prev_peak is None:
         issues.append("eski/dip/önceki zirve verisi eksik")
     try:
@@ -227,3 +240,4 @@ def report(directory, now, executor):
         rows_by_day[key] for key in sorted(rows_by_day)
         if isinstance(rows_by_day[key], list) and len(rows_by_day[key]) == len(HEADERS)
     ]
+
