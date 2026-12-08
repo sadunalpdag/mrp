@@ -16,6 +16,7 @@ PARIS = ZoneInfo("Europe/Paris")
 FILE_NAME = "crash_daily_performance.json"
 OBSERVER = "daily_profit_lock_paper.json"
 LIVE_OBSERVER = "crash_live_equity_observation.json"
+RAW_OBSERVER = "crash_live_raw_equity_observation.json"
 MAX_AGE_SECONDS = 3600
 KEEP_DAYS = 60
 HEADERS = [
@@ -57,9 +58,14 @@ def _observer(directory, now):
 
     Never issues Binance calls. Old November rows remain persisted unmodified.
     """
-    sources = [(LIVE_OBSERVER, "LIVE_VERIFIED")]
-    if os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1":
-        sources.append((OBSERVER, "PAPER_ONLY"))
+    # Once raw reporting exists, never fall back to transfer-adjusted equity
+    # merely because the raw snapshot is stale or temporarily unavailable.
+    if (Path(directory) / RAW_OBSERVER).exists():
+        sources = [(RAW_OBSERVER, "LIVE_RAW")]
+    else:
+        sources = [(LIVE_OBSERVER, "LIVE_VERIFIED")]
+        if os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1":
+            sources.append((OBSERVER, "PAPER_ONLY"))
     for filename, mode in sources:
         try:
             with (Path(directory) / filename).open(encoding="utf-8") as handle:
@@ -71,6 +77,8 @@ def _observer(directory, now):
                 continue
             stamp = instant.timestamp()
             if not 0 <= now - stamp <= MAX_AGE_SECONDS:
+                continue
+            if mode == "LIVE_RAW" and data.get("definition") != "TOTAL_MARGIN_BALANCE":
                 continue
             equity = _decimal(data.get("last_equity"))
             if equity is None:
@@ -168,12 +176,19 @@ def update(directory, tickers, executor, now):
     # Do not silently mix paper and live equity definitions inside one day.
     # A new live source may replace the same-day paper baseline only with
     # a clear, explicitly identified source transition.
-    if current.get("source") not in (None, source) and source == "LIVE_VERIFIED":
+    if ((source == "LIVE_RAW" and current.get("source") != source) or
+            (source == "LIVE_VERIFIED" and current.get("source") not in (None, source, "LIVE_RAW"))):
+        # Preserve the old day's data in the persistent JSON instead of adding
+        # cumulative deposits to past snapshots with unknown transfer timing.
+        prior = current
         current = {
             "first_equity": str(equity), "peak": str(equity), "low": str(equity),
             "last_equity": str(equity), "first_at": stamp, "last_at": stamp,
             "last_ts": instant, "source": source,
         }
+        if source == "LIVE_RAW":
+            current["prior_observation"] = prior
+            print(f"[CRASH DAILY RAW CAPITAL] date={today}; equity={equity}; baseline=FIRST_RAW_OBSERVATION", flush=True)
         days[today] = current
         changed = True
         just_created = True
@@ -243,9 +258,14 @@ def update(directory, tickers, executor, now):
             datetime.fromisoformat(day["first_at"]).astimezone(PARIS).strftime("%d.%m %H:%M"),
             end.strftime("%d.%m %H:%M"), coverage,
             *(orders if orders is not None else ("VERİ YOK",) * 5),
-            ("Canlı doğrulanmış Futures marjin bakiyesi - takip edilen USDT transferleri."
+            ("Gerçek Futures toplam sermayesi; yatırma/çekme dahil. Sermaye değişimi saf işlem kârı değildir."
+             if day.get("source") == "LIVE_RAW" else
+             "Eski yöntem: Canlı Futures marjin bakiyesi - takip edilen USDT transferleri."
              if day.get("source") == "LIVE_VERIFIED" else
              "Eski sanal izleyici verisi; transfer etkisi ayrıştırılmadı.")
+            + (" Bugün gerçek sermaye bazına geçildi; ilk örnek geçiş saatinden itibaren."
+               if day.get("prior_observation") else "")
             + " Eksik saatler tahmin edilmedi.",
         ])
     return rows
+

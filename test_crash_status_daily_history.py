@@ -90,6 +90,34 @@ class DailyBotStatusTests(unittest.TestCase):
         self.assertEqual(rows[2][3], 1100)
         self.assertEqual(rows[1][1], 1100)
 
+    def test_raw_transition_does_not_compare_adjusted_previous_peak(self):
+        path = self.directory / history.LEDGER
+        source = json.loads(path.read_text())
+        days = source["days"]
+        days["2026-11-13"].update(peak="200", source="LIVE_VERIFIED")
+        days["2026-11-14"].update(source="LIVE_RAW", first_equity="1950",
+                                   peak="1960", low="1940", last_equity="1955",
+                                   prior_observation={"last_equity":"200"})
+        path.write_text(json.dumps(source))
+        row = history.report(self.directory, instant(15,1,5), self.executor)[1]
+        self.assertEqual(row[1:3], [1960,1940])
+        self.assertEqual(row[3:8], ["VERİ YOK"]*5)
+        self.assertEqual(row[11:15], [10.8,5,1950,1955])
+        self.assertIn("ölçüm yöntemi değişti",row[-1])
+        self.assertIn("kısmi gün",row[-1])
+
+    def test_two_raw_days_can_compare_observed_peaks(self):
+        path = self.directory / history.LEDGER
+        source = json.loads(path.read_text())
+        days = source["days"]
+        days["2026-11-13"].update(peak="2000", source="LIVE_RAW")
+        days["2026-11-14"].update(source="LIVE_RAW", first_equity="1950",
+                                   peak="1960", low="1940", last_equity="1955")
+        path.write_text(json.dumps(source))
+        row = history.report(self.directory, instant(15,1,5), self.executor)[1]
+        self.assertEqual(row[3:5], [2000,-45])
+        self.assertIn("yatırma/çekme dahil",row[-1])
+
     def test_missing_event_timestamps_are_not_reported_as_zero(self):
         self.executor.state["orders"]["a"].pop("entry_filled_at")
         rows = history.report(self.directory, instant(15,1,5), self.executor)
@@ -113,3 +141,4 @@ class DailyBotStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

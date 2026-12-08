@@ -189,6 +189,24 @@ class LiveProfitLock:
         self.ex.log("[PROFIT CYCLE RECURRING] initial target=%s pct=%s" %
                     (st["target"], str(pct)))
 
+    def _record_raw_daily_equity(self, equity, instant):
+        """Publish the actual validated account equity, independently of transfers."""
+        try:
+            from pathlib import Path
+            data_dir = Path(os.getenv("DATA_DIR", "/data"))
+            data_dir.mkdir(parents=True, exist_ok=True)
+            path = data_dir / "crash_live_raw_equity_observation.json"
+            temp = path.with_suffix(".json.tmp")
+            payload = {"mode": "LIVE_RAW", "sampled_at": instant.isoformat(),
+                       "last_equity": str(equity), "definition": "TOTAL_MARGIN_BALANCE"}
+            with temp.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp, path)
+        except (OSError, ValueError, TypeError) as exc:
+            self._diagnostic("[CRASH DAILY RAW EQUITY] recording unavailable: " + type(exc).__name__)
+
     def _record_daily_equity(self, equity, instant):
         """Publish already-validated live equity for read-only daily Sheets.
 
@@ -270,6 +288,9 @@ class LiveProfitLock:
         raw = D(str(acc["totalMarginBalance"]))
         if raw <= 0 or abs(raw - wallet - unreal) > D("0.1"):
             raise ValueError("INCONSISTENT_ACCOUNT_EQUITY")
+
+        # Reporting only; reuses the already validated account response.
+        self._record_raw_daily_equity(raw, now)
 
         if self.raw_target_equity():
             target = D(str(self.state["target"])) if self.state else raw * (D("1") + pct / 100)
@@ -992,4 +1013,5 @@ class LiveProfitLock:
                 self.ex.enabled.set()
             self._alert(type(err).__name__ + ": " + str(err)[:120] +
                         " | Kontrol gerekli, otomatik MARKET emri yok.")
+
 
