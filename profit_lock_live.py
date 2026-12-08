@@ -231,11 +231,17 @@ class LiveProfitLock:
             f"completed={st.get('completed_cycles', 0)}"
         )
 
-    def _sample(self, force_income=False):
-        """Validated single-asset Binance equity, adjusted for cash transfers.
+    @staticmethod
+    def raw_target_equity():
+        """Explicit opt-in: the fixed target is a real account equity amount."""
+        return os.getenv("CRASH_FIXED_PROFIT_RAW_EQUITY", "1") == "1"
 
-        Only the INITIAL reference is imported from the old paper monitor;
-        thereafter our durable target is never updated by its daily peak.
+    def _sample(self, force_income=False):
+        """Validate Binance account equity before any target comparison.
+
+        Keep transfer-adjusted historical reporting independent of the optional
+        raw-account target. No transfer or income-history error may change a
+        validated raw target observation.
         """
         data_dir = os.getenv("DATA_DIR", "/data")
         config_path = os.path.join(data_dir, "daily_profit_lock_paper_settings.json")
@@ -265,6 +271,22 @@ class LiveProfitLock:
         if raw <= 0 or abs(raw - wallet - unreal) > D("0.1"):
             raise ValueError("INCONSISTENT_ACCOUNT_EQUITY")
 
+        if self.raw_target_equity():
+            target = D(str(self.state["target"])) if self.state else raw * (D("1") + pct / 100)
+            try:
+                # Do not change the existing cashflow-adjusted daily report.
+                # Routine reconciliation is reporting-only, not a trigger prerequisite.
+                self._sample_adjusted(raw, wallet, unreal, pct, now, False)
+            except Exception as exc:
+                self._diagnostic("[PROFIT REPORT CASHFLOW DEFERRED] " + type(exc).__name__)
+            self._diagnostic(f"[PROFIT RAW TARGET EQUITY] raw_equity={raw}; target={target}; "
+                             f"delta={raw-target}; threshold_met={int(raw >= target)}; "
+                             "basis=TOTAL_MARGIN_BALANCE")
+            return raw, pct, target, now
+
+        return self._sample_adjusted(raw, wallet, unreal, pct, now, force_income)
+
+    def _sample_adjusted(self, raw, wallet, unreal, pct, now, force_income):
         # On activation, import the already-published current fixed target.
         # No historical target reconstruction and no silent %1 substitution.
         if self.state is None:
@@ -822,6 +844,15 @@ class LiveProfitLock:
         if self.locked():
             self._block()
         try:
+            if self.raw_target_equity() and self.cycle_settings()["enabled"]:
+                settings = self.ex.state.setdefault("profit_cycle_settings", {})
+                if not settings.get("raw_equity_target_v1"):
+                    # Migration is deliberately once-only; keep the existing
+                    # target, prior close orders, and completed-cycle history.
+                    settings["pct"] = "1"
+                    settings["raw_equity_target_v1"] = True
+                    self.ex.save()
+                    self._diagnostic("[PROFIT RAW TARGET MIGRATION] basis=TOTAL_MARGIN_BALANCE; next_pct=1")
             equity, pct, imported_target, instant = self._sample()
             st = self.state
             if st and st.pop("monitor_error", None):
@@ -876,10 +907,11 @@ class LiveProfitLock:
                 else:
                     self.ex.log("[PROFIT CYCLE] re-arm deferred: prior exits still active")
             if st["phase"] == "WAIT_TARGET":
-                # Verify cash transfers immediately before declaring a target
-                # hit, even when the regular ten-minute income poll is not due.
+                # Confirm a potential hit with a fresh account observation.
+                # Only legacy adjusted targets require fresh income reconciliation.
                 if equity >= D(str(st["target"])):
-                    equity, pct, _, instant = self._sample(force_income=True)
+                    equity, pct, _, instant = self._sample(
+                        force_income=not self.raw_target_equity())
                 # One-off operator target, consumed durably before observation.
                 # Never change a triggered close cycle or reapply after restart.
                 override = os.getenv("CRASH_FIXED_TARGET_ONCE", "").strip()
@@ -897,7 +929,7 @@ class LiveProfitLock:
                 new, hit = observe(st, equity, instant)
                 self._diagnostic(
                     f"[PROFIT TARGET DECISION] phase={st['phase']}; "
-                    f"adjusted_equity={equity}; target={st['target']}; "
+                    f"{'raw_equity' if self.raw_target_equity() else 'adjusted_equity'}={equity}; target={st['target']}; "
                     f"delta={equity-D(str(st['target']))}; hit={int(hit)}; "
                     f"completed={st.get('completed_cycles', 0)}"
                 )
@@ -960,3 +992,4 @@ class LiveProfitLock:
                 self.ex.enabled.set()
             self._alert(type(err).__name__ + ": " + str(err)[:120] +
                         " | Kontrol gerekli, otomatik MARKET emri yok.")
+
