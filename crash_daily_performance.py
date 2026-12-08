@@ -188,6 +188,7 @@ def update(directory, tickers, executor, now):
         }
         if source == "LIVE_RAW":
             current["prior_observation"] = prior
+            print(f"[CRASH DAILY RAW CAPITAL] date={today}; equity={equity}; baseline=FIRST_RAW_OBSERVATION", flush=True)
         days[today] = current
         changed = True
         just_created = True
