@@ -82,6 +82,7 @@ class LiveLockTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.env = patch.dict(os.environ, {"DATA_DIR": self.temp.name,
                             "CRASH_FIXED_PROFIT_LOCK_ENABLED": "1",
+                            "CRASH_FIXED_PROFIT_RAW_EQUITY": "0",
                             "DAILY_PROFIT_PAPER_TARGET_PCT": "10"})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -273,3 +274,4 @@ class LiveLockTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
