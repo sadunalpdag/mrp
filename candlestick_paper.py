@@ -326,7 +326,14 @@ def _archive(db, now):
 
 def step():
     global _USAGE
+    import candle_learning
     now = int(time.time()*1000)
+    learning = os.getenv("CANDLE_LEARNING_ENABLED", "1") == "1"
+    if learning:
+        try:
+            candle_learning.step(now)
+        except Exception:
+            LOG.exception("[CANDLE LEARNING] cycle deferred")
     with _db() as db:
         for rec in db.execute("SELECT * FROM signals WHERE state IN ('ACTIVE','TP_HIT') AND deadline_ms<=? ORDER BY deadline_ms", (now,)).fetchall():
             try:
@@ -338,11 +345,11 @@ def step():
         # Freeze detector calls when ten unexpired paper positions are active.
         # Expired cases awaiting low-priority history no longer consume slots.
         active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
-        if len(active) >= CAP:
+        if len(active) >= CAP and not learning:
             LOG.info("Candlestick capacity reached: %d; scan paused", len(active))
             return
         for tf in FRAMES:
-            if len(active) >= CAP:
+            if len(active) >= CAP and not learning:
                 break
             try:
                 if not _scan_quota_ok():
@@ -359,6 +366,11 @@ def step():
                 if int(data.get("total") or len(board)) > len(board):
                     LOG.warning("Candlestick board truncated tf=%s count=%s total=%s",
                                 tf, len(board), data.get("total"))
+                if learning:
+                    try:
+                        candle_learning.ingest(board, tf, now)
+                    except Exception:
+                        LOG.exception("[CANDLE LEARNING] ingest deferred")
                 for row in board:
                     if len(active) >= CAP:
                         break
