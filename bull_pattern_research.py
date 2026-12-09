@@ -205,6 +205,57 @@ def _video_shadow_followup(obj, budget):
            m.get("outcome_8h", {}).get("result"), m.get("outcome_24h", {}).get("result")), flush=True)
 
 
+def _wick_shadow(bars, first_ms, horizon):
+    """Retrospective paper-only confirmation; no price or order API."""
+    start = ((first_ms + STEP_MS - 1) // STEP_MS) * STEP_MS
+    # Both candles must close within one hour of discovery.
+    for a, b in zip(bars, bars[1:]):
+        if a[0] < start or b[0] != a[0] + STEP_MS:
+            continue
+        entry_ms = b[0] + STEP_MS
+        if entry_ms > first_ms + 4 * STEP_MS:
+            break
+        _, o, h, l, c, v = a
+        body = abs(c-o)
+        wick = min(o,c)-l
+        if body <= 0 or wick < 3*body or b[4] <= b[1]:
+            continue
+        entry = b[4]
+        target = entry * 1.01
+        result = dict(result="PENDING", entry=entry, entry_ms=entry_ms,
+                      target=target, wick_ratio=wick/body,
+                      wick_range_ratio=wick/(h-l) if h>l else 0,
+                      wick_volume=v, wick_ms=a[0],
+                      confirmation_body_pct=100*(b[4]/b[1]-1))
+        eligible = [x for x in bars if entry_ms <= x[0] < start+horizon]
+        low = entry
+        for x in eligible:
+            if x[2] >= target:
+                result.update(result="TP_1_PERCENT",
+                              tp_minutes=(x[0]+STEP_MS-entry_ms)/60000,
+                              pre_tp_drawdown_pct=100*(low/entry-1),
+                              tp_bar_low_pct=100*(x[3]/entry-1))
+                return result
+            low = min(low,x[3])
+        result.update(result="NO_TP", pre_tp_drawdown_pct=100*(low/entry-1))
+        return result
+    return {"result":"NO_CONFIRMATION"}
+
+
+def _wick_followup(obj):
+    p = obj["payload"]
+    if p.get("initial_status") not in ("near", "forming"):
+        return
+    m = p.setdefault("wick_shadow", {"mode":"PAPER_ONLY","strategy":"BULL_WICK_CONFIRMATION",
+                                     "window_basis":"discovery","entry_model":"CONFIRMATION_CLOSE"})
+    for hours, horizon in ((8,EIGHT),(24,DAY)):
+        key = "outcome_%dh" % hours
+        if p.get("complete_%dh" % hours) and key not in m:
+            m[key] = _wick_shadow(p["candles_%dh" % hours],obj["first_ms"],horizon)
+            print("[BULL WICK SHADOW] %s %s %s %s" %
+                  (obj["symbol"],obj["tf"],key,m[key]["result"]),flush=True)
+
+
 def followups(db, now):
     for row in db.execute("SELECT * FROM patterns WHERE archived=0 ORDER BY first_ms").fetchall():
         obj = dict(row)
@@ -243,6 +294,9 @@ def followups(db, now):
                     _store(db,obj)
             except Exception as exc:
                 LOG.warning("Bull patterns 24h followup: %s",type(exc).__name__)
+        if obj["payload"].get("complete_8h") or obj["payload"].get("complete_24h"):
+            _wick_followup(obj)
+            _store(db,obj)
         if obj["outcome_24h"]:
             # Allow the bounded research queue to catch up before archiving.
             if (obj["payload"].get("video_shadow_enabled") and
@@ -315,6 +369,31 @@ def _sheet(db):
                 p.get("video_shadow",{}).get("setup_status",""),
                 p.get("video_shadow",{}).get("outcome_24h",{}).get("result","")])
         sheet.update(range_name="A1",values=values)
+        try:
+            wick_sheet = book.worksheet("BULL_WICK_LEARNING")
+        except gspread.WorksheetNotFound:
+            wick_sheet = book.add_worksheet(title="BULL_WICK_LEARNING",rows=1500,cols=20)
+        wick_values = [["ID","Coin","Pattern","TF","Initial status","Initial position",
+                        "Signal UTC","Wick/body","Wick/range","Wick volume","Confirmation body %",
+                        "Entry UTC","Paper entry","Target","TP 8h","TP 24h",
+                        "TP minutes","Pre-TP drawdown % (excl TP bar)","TP bar low %",
+                        "Entry advantage %"]]
+        for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
+            r=dict(row); p=json.loads(r["payload"]); m=p.get("wick_shadow",{})
+            a=m.get("outcome_8h",{}); b=m.get("outcome_24h",{}); w=b or a
+            initial=(p.get("observations") or [{}])[0]
+            entry=w.get("entry")
+            wick_values.append([r["id"],r["symbol"],r["kind"],r["tf"],
+                p.get("initial_status",""),initial.get("position"),
+                datetime.fromtimestamp(r["first_ms"]/1000,timezone.utc).isoformat(),
+                w.get("wick_ratio",""),w.get("wick_range_ratio",""),w.get("wick_volume",""),
+                w.get("confirmation_body_pct",""),
+                datetime.fromtimestamp(w["entry_ms"]/1000,timezone.utc).isoformat() if entry else "",
+                entry or "",w.get("target",""),a.get("result","PENDING"),b.get("result","PENDING"),
+                w.get("tp_minutes",""),w.get("pre_tp_drawdown_pct",""),w.get("tp_bar_low_pct",""),
+                100*(1-entry/r["entry"]) if entry and r["entry"] else ""])
+        wick_sheet.update(range_name="A1",values=wick_values)
+        print("[BULL WICK SHEETS] updated rows=%d" % (len(wick_values)-1),flush=True)
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
         LOG.info("Bull patterns Sheets updated rows=%d",len(values)-1)
     except Exception as exc:
