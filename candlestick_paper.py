@@ -23,7 +23,7 @@ PARIS = ZoneInfo("Europe/Paris")
 FRAMES = ("15m", "1h", "4h", "1d")
 BAR = 900_000
 HORIZON = 8 * 3_600_000
-CAP = 10
+SCAN_INTERVAL = 8 * 3_600_000
 _STARTED = False
 _USAGE_AT = 0.0
 _USAGE = None
@@ -47,6 +47,7 @@ def _db():
         sheet_dirty INTEGER DEFAULT 1)""")
     con.execute("""CREATE TABLE IF NOT EXISTS archive_days (
         day TEXT PRIMARY KEY, done INTEGER DEFAULT 0)""")
+    con.execute("CREATE TABLE IF NOT EXISTS scan_state (id INTEGER PRIMARY KEY, last_scan_ms INTEGER NOT NULL)")
     con.commit()
     return con
 
@@ -326,14 +327,7 @@ def _archive(db, now):
 
 def step():
     global _USAGE
-    import candle_learning
     now = int(time.time()*1000)
-    learning = os.getenv("CANDLE_LEARNING_ENABLED", "1") == "1"
-    if learning:
-        try:
-            candle_learning.step(now)
-        except Exception:
-            LOG.exception("[CANDLE LEARNING] cycle deferred")
     with _db() as db:
         for rec in db.execute("SELECT * FROM signals WHERE state IN ('ACTIVE','TP_HIT') AND deadline_ms<=? ORDER BY deadline_ms", (now,)).fetchall():
             try:
@@ -342,15 +336,16 @@ def step():
                 LOG.warning("Candlestick 8h result pending for %s: %s", rec["symbol"], type(exc).__name__)
         _sheet(db)
         _archive(db, now)
-        # Freeze detector calls when ten unexpired paper positions are active.
-        # Expired cases awaiting low-priority history no longer consume slots.
-        active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
-        if len(active) >= CAP and not learning:
-            LOG.info("Candlestick capacity reached: %d; scan paused", len(active))
+        # Persist scan cadence across worker restarts; settlement still runs every 15m.
+        last = db.execute("SELECT last_scan_ms FROM scan_state WHERE id=1").fetchone()
+        if last and now - last[0] < SCAN_INTERVAL:
             return
+        if not _scan_quota_ok():
+            return
+        db.execute("INSERT OR REPLACE INTO scan_state VALUES (1,?)", (now,))
+        db.commit()
+        active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
         for tf in FRAMES:
-            if len(active) >= CAP and not learning:
-                break
             try:
                 if not _scan_quota_ok():
                     break
@@ -366,14 +361,7 @@ def step():
                 if int(data.get("total") or len(board)) > len(board):
                     LOG.warning("Candlestick board truncated tf=%s count=%s total=%s",
                                 tf, len(board), data.get("total"))
-                if learning:
-                    try:
-                        candle_learning.ingest(board, tf, now)
-                    except Exception:
-                        LOG.exception("[CANDLE LEARNING] ingest deferred")
                 for row in board:
-                    if len(active) >= CAP:
-                        break
                     hit = _pattern(row, tf, now)
                     if not hit:
                         continue
@@ -399,7 +387,7 @@ def step():
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
                     _notify(f"🟢 CANDLESTICK SANAL LONG\n{symbol} | {name} | {tf}\n"
                             f"Giriş: {entry:.9g} | TP %1: {entry*1.01:.9g}\n"
-                            f"8 saat takip | Aktif coin: {len(active)}/10")
+                            f"8 saat takip | Aktif coin: {len(active)}")
             except Exception as exc:
                 LOG.warning("Candlestick scan %s failed: %s", tf, type(exc).__name__)
         _sheet(db)
