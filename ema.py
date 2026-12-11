@@ -233,7 +233,7 @@ BINANCE_SECRET = os.getenv("BINANCE_SECRET_KEY")
 
 # GERÇEK İŞLEM AYARLARI: 0=kapalı, 1=açık. Telegram /otomatik_ac ve /otomatik_kapat da çalışır.
 # İlk çalıştırmada otomatik giriş AÇIK; kullanıcı Telegram'dan kapatırsa kapalı durumu korunur.
-AUTO_TRADING_ENABLED = 1
+AUTO_TRADING_ENABLED = 0  # Crash Bounce: paper tracking ON, new real entries OFF
 MANUAL_TP_REPAIR_ENABLED = 1
 AUTO_MAX_DAILY_ENTRIES = 50
 
