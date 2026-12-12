@@ -1593,6 +1593,12 @@ class NightExecutor:
 
     def submit(self, record, observed_at):
         symbol = record.get('symbol', 'UNKNOWN')
+        # Crash Bounce remains paper-only; Bull formation entries are unaffected.
+        if record.get('strategy') not in (
+                bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY,
+                bull_entry.BULL_1H_STRATEGY):
+            self.log(f'[CRASH PAPER ONLY] {symbol}; new real BUY disabled')
+            return False
         if self.profit_lock.entries_blocked():
             self.entry_skip(symbol, 'PROFIT_TARGET_LOCK')
             return False
@@ -1634,6 +1640,7 @@ class NightExecutor:
         sid, symbol = record.get('signal_id'), record.get('symbol')
         is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY)
         reason = (
+            'CRASH_PAPER_ONLY' if not is_bull else
             'PROFIT_TARGET_LOCK' if self.profit_lock.entries_blocked() else
             'PROFIT_CLOSING_SYMBOL' if symbol in self.profit_lock.closing_symbols() else
             'AUTO_OFF' if not self.enabled.is_set() else
@@ -1756,7 +1763,7 @@ class NightExecutor:
             return
         # Network preflight can take seconds. Recheck window and freshness.
         now = self.clock()
-        if (not self.enabled.is_set() or not 0 <= now-observed_at <= 120
+        if ((not is_bull) or not self.enabled.is_set() or not 0 <= now-observed_at <= 120
                 or (isinstance(record.get('created_at'), (int, float))
                     and not 0 <= now-record['created_at'] <= 120)
                 or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, now) != fraction))
@@ -1789,7 +1796,7 @@ class NightExecutor:
                  f'target_usdt={target_usdt}; tp_pct={tp_pct}; tp_price={p["tp"]}; '
                  f'quantity={p["quantity"]}; '
                  f'estimated_notional_usdt={order["risk_effective_notional_usdt"]}')
-        if (self.profit_lock.entries_blocked() or not self.enabled.is_set()
+        if ((not is_bull) or self.profit_lock.entries_blocked() or not self.enabled.is_set()
                 or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))):
             order['phase'] = 'NO_FILL'
             self.save()
