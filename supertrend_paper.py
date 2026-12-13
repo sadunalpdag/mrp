@@ -13,12 +13,22 @@ def sample(key, symbol):
     key = key.strip()
     if key.startswith('taapi_live_sk_'):
         construct = dict(id='scan', exchange='binance', symbol=symbol+'USDT',
-                         timeframe='15m', indicators=items)
+                         timeframe='15m', indicators=items[:3])
         response = requests.post('https://v2.taapi.io/bulk', json={'constructs':[construct]},
                                  headers={'Authorization':'Bearer '+key}, timeout=12,
                                  allow_redirects=False)
         response.raise_for_status()
         data = response.json()['scan']
+        time.sleep(8)
+        candles = requests.get('https://v2.taapi.io/candles',
+                               headers={'Authorization':'Bearer '+key},
+                               params=dict(exchange='binance', symbol=symbol+'USDT',
+                                           timeframe='15m', results=1, backtrack=1),
+                               timeout=12, allow_redirects=False)
+        candles.raise_for_status()
+        candle = candles.json()[-1]
+        data['price'] = {'value': candle['close']}
+        data['high'] = {'value': candle['high']}
     else:
         payload = dict(secret=key, construct=dict(exchange='binance', symbol=symbol+'/USDT',
                                                   interval='15m', indicators=items))
@@ -108,7 +118,7 @@ def run(directory, log):
                         break
                 except Exception as exc:
                     log(f'[ST PAPER] {symbol} {type(exc).__name__}')
-                time.sleep(16)
+                time.sleep(8 if key.strip().startswith("taapi_live_sk_") else 16)
             log(f'[ST PAPER] slot={slot} valid={ok}/{len(symbols)}')
         except Exception as exc:
             log('[ST PAPER] ' + type(exc).__name__)
