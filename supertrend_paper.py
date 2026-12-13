@@ -12,10 +12,11 @@ def sample(key, symbol):
     items = [dict(id=n, indicator=n, backtrack=1) for n in names]
     items[1:1] = [dict(id=f"st{m}", indicator="supertrend", period=10,
                        multiplier=m, backtrack=1) for m in (2, 3)]
+    items.insert(5, dict(id='dema', indicator='dema', period=200, backtrack=1))
     key = key.strip()
     if key.startswith('taapi_live_sk_'):
         construct = dict(id='scan', exchange='binance', symbol=symbol+'USDT',
-                         timeframe='15m', indicators=items[:5])
+                         timeframe='15m', indicators=items[:6])
         response = requests.post('https://v2.taapi.io/bulk', json={'constructs':[construct]},
                                  headers={'Authorization':'Bearer '+key}, timeout=12,
                                  allow_redirects=False)
@@ -45,16 +46,22 @@ def sample(key, symbol):
     values = [float(scalar(data[n]['value'])) for n in names[1:]]
     if not set(directions.values()) <= {'long', 'short'} or not all(map(math.isfinite, values)):
         raise ValueError()
-    return {v: (direction, *values) for v, direction in directions.items()}
+    try:
+        dema = float(scalar(data['dema']['value']))
+        if not math.isfinite(dema) or dema <= 0:
+            dema = None
+    except (KeyError, TypeError, IndexError, ValueError):
+        dema = None
+    return {v: (direction, *values, dema) for v, direction in directions.items()}
 
 
 def record(db, symbol, slot, quote, eligible=True, *, require_flip=True):
-    direction, rsi, adx, price, high = quote
+    direction, rsi, adx, price, high, dema = quote
     if price <= 0 or high < price:
         raise ValueError()
     with db:
         if not db.execute('insert or ignore into samples values (?,?,?,?,?,?,?)',
-                          (symbol, slot, *quote)).rowcount:
+                          (symbol, slot, *quote[:5])).rowcount:
             return
         trade = db.execute('select opened,entry from trades where symbol=? and closed is null',
                            (symbol,)).fetchone()
@@ -64,26 +71,30 @@ def record(db, symbol, slot, quote, eligible=True, *, require_flip=True):
                 db.execute('update trades set closed=? where symbol=? and opened=?',
                            (slot, symbol, opened))
                 return 'TP'
-        elif eligible and direction == 'long' and rsi >= 50 and adx >= 20:
+        elif eligible and direction == 'long':
             if require_flip:
                 previous = db.execute(
                     'select direction from samples where symbol=? and slot=?',
                     (symbol, slot - 1),
                 ).fetchone()
-                if previous != ('short',):
+                if previous != ('short',) or dema is None or not price > dema:
                     return
+                db.execute('insert into flip_entries values (?,?,?)', (symbol, slot, dema))
+            elif rsi < 50 or adx < 20:
+                return
             db.execute('insert into trades values (?,?,?,null)', (symbol, slot, price))
             return 'LONG'
 
 
 def setup(db):
     db.executescript("""
+    create table if not exists flip_entries(symbol,slot,dema,primary key(symbol,slot));
     create table if not exists samples(symbol,slot,direction,rsi,adx,price,high,primary key(symbol,slot));
     create table if not exists trades(symbol,opened,entry,closed,primary key(symbol,opened));
     """)
 
 
-def sheet_rows(db):
+def sheet_rows(db, filtered=False):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     tz = ZoneInfo("Europe/Paris")
@@ -105,6 +116,13 @@ def sheet_rows(db):
                      round(adx, 2) if adx is not None else "", last,
                      stamp(slot) if slot else "", stamp(end) if end else "",
                      (end-start)*15 if end else ""])
+    if filtered:
+        rows[0].extend(["Giriş DEMA 200", "Sinyal"])
+        for row, (dema,) in zip(rows[1:], db.execute("""
+            SELECT f.dema FROM trades t LEFT JOIN flip_entries f
+            ON t.symbol=f.symbol AND t.opened=f.slot ORDER BY t.opened DESC,t.symbol
+        """)):
+            row.extend([dema or "", "SELL → BUY" if dema else "Eski kural"])
     return rows
 
 
@@ -116,18 +134,21 @@ def publish(db, log, title):
         if hasattr(client, "set_timeout"):
             client.set_timeout(12)
         book = client.open_by_key(GOOGLE_SHEETS_ID)
-        rows = sheet_rows(db)
+        rows = sheet_rows(db, title in ('ST 2 Sanal', 'ST 3 Sanal'))
         try:
             tab = book.worksheet(title)
         except WorksheetNotFound:
-            tab = book.add_worksheet(title=title, rows=max(1000, len(rows)), cols=11)
+            tab = book.add_worksheet(title=title, rows=max(1000, len(rows)), cols=len(rows[0]))
             tab.freeze(rows=1)
         header = tab.row_values(1)
-        if header and header != rows[0]:
+        if header and header not in (rows[0], rows[0][:11]):
             raise ValueError("unexpected header")
         if len(rows) > tab.row_count:
             tab.resize(rows=len(rows)+500)
-        tab.update(range_name="A1:K"+str(len(rows)), values=rows, raw=True)
+        if tab.col_count < len(rows[0]):
+            tab.resize(cols=len(rows[0]))
+        last_col = 'M' if len(rows[0]) == 13 else 'K'
+        tab.update(range_name=f"A1:{last_col}{len(rows)}", values=rows, raw=True)
         log(f"[ST PAPER] {title} Sheets OK trades={len(rows)-1} tab={tab.id}")
     except Exception as exc:
         log(f"[ST PAPER] {title} Sheets error {type(exc).__name__}")
@@ -146,7 +167,7 @@ def run(directory, log):
         setup(db)
         trackers[variant] = (db, title)
         publish(db, log, title)
-    log('[ST PAPER] ST2/ST3 require consecutive 15m SELL->BUY')
+    log('[ST PAPER] ST2/ST3 require consecutive 15m SELL->BUY and close > DEMA200')
     ranks, refresh = [], 0
     while True:
         slot = int(time.time() // 900)
@@ -162,7 +183,7 @@ def run(directory, log):
                              and x['symbol'].isalnum() and x['symbol'].lower() != 'usdt']
                     refresh = time.time() + 3600
                 except Exception as exc:
-                    log('[ST PAPER] rank error ' + type(exc).__name__)
+                    log(f"[ST PAPER] rank error {type(exc).__name__} {getattr(getattr(exc, 'response', None), 'status_code', '')}")
             opened = [x[0] for db, _ in trackers.values() for x in db.execute('select symbol from trades where closed is null')]
             symbols = list(dict.fromkeys(opened + ranks))
             ok = 0
