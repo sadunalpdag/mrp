@@ -48,7 +48,7 @@ def sample(key, symbol):
     return {v: (direction, *values) for v, direction in directions.items()}
 
 
-def record(db, symbol, slot, quote, eligible=True):
+def record(db, symbol, slot, quote, eligible=True, *, require_flip=True):
     direction, rsi, adx, price, high = quote
     if price <= 0 or high < price:
         raise ValueError()
@@ -65,6 +65,13 @@ def record(db, symbol, slot, quote, eligible=True):
                            (slot, symbol, opened))
                 return 'TP'
         elif eligible and direction == 'long' and rsi >= 50 and adx >= 20:
+            if require_flip:
+                previous = db.execute(
+                    'select direction from samples where symbol=? and slot=?',
+                    (symbol, slot - 1),
+                ).fetchone()
+                if previous != ('short',):
+                    return
             db.execute('insert into trades values (?,?,?,null)', (symbol, slot, price))
             return 'LONG'
 
@@ -139,6 +146,7 @@ def run(directory, log):
         setup(db)
         trackers[variant] = (db, title)
         publish(db, log, title)
+    log('[ST PAPER] ST2/ST3 require consecutive 15m SELL->BUY')
     ranks, refresh = [], 0
     while True:
         slot = int(time.time() // 900)
@@ -167,7 +175,8 @@ def run(directory, log):
                         break
                     for variant, (db, title) in trackers.items():
                         quote = quotes[variant]
-                        event = record(db, symbol, slot, quote, symbol in ranks)
+                        event = record(db, symbol, slot, quote, symbol in ranks,
+                                       require_flip=variant in ('st2', 'st3'))
                         if event or not ok:
                             log(f'[ST PAPER] {title} {symbol} {event or "data OK"} {quote}')
                     ok += 1
