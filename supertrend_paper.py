@@ -10,12 +10,22 @@ import requests
 def sample(key, symbol):
     names = ['supertrend', 'rsi', 'adx', 'price', 'high']
     items = [dict(id=n, indicator=n, backtrack=1) for n in names]
-    payload = dict(secret=key, construct=dict(exchange='binance', symbol=symbol+'/USDT',
-                                              interval='15m', indicators=items))
-    response = requests.post('https://api.taapi.io/bulk', json=payload, timeout=12,
-                             allow_redirects=False)
-    response.raise_for_status()
-    data = {x['id']: x['result'] for x in response.json()['data'] if not x.get('errors')}
+    key = key.strip()
+    if key.startswith('taapi_live_sk_'):
+        construct = dict(id='scan', exchange='binance', symbol=symbol+'USDT',
+                         timeframe='15m', indicators=items)
+        response = requests.post('https://v2.taapi.io/bulk', json={'constructs':[construct]},
+                                 headers={'Authorization':'Bearer '+key}, timeout=12,
+                                 allow_redirects=False)
+        response.raise_for_status()
+        data = response.json()['scan']
+    else:
+        payload = dict(secret=key, construct=dict(exchange='binance', symbol=symbol+'/USDT',
+                                                  interval='15m', indicators=items))
+        response = requests.post('https://api.taapi.io/bulk', json=payload, timeout=12,
+                                 allow_redirects=False)
+        response.raise_for_status()
+        data = {x['id']: x['result'] for x in response.json()['data'] if not x.get('errors')}
     def scalar(v):
         return v[-1] if isinstance(v, list) else v
     direction = str(scalar(data['supertrend']['valueAdvice'])).lower()
