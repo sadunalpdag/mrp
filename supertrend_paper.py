@@ -10,10 +10,12 @@ import requests
 def sample(key, symbol):
     names = ['supertrend', 'rsi', 'adx', 'price', 'high']
     items = [dict(id=n, indicator=n, backtrack=1) for n in names]
+    items[1:1] = [dict(id=f"st{m}", indicator="supertrend", period=10,
+                       multiplier=m, backtrack=1) for m in (2, 3)]
     key = key.strip()
     if key.startswith('taapi_live_sk_'):
         construct = dict(id='scan', exchange='binance', symbol=symbol+'USDT',
-                         timeframe='15m', indicators=items[:3])
+                         timeframe='15m', indicators=items[:5])
         response = requests.post('https://v2.taapi.io/bulk', json={'constructs':[construct]},
                                  headers={'Authorization':'Bearer '+key}, timeout=12,
                                  allow_redirects=False)
@@ -38,14 +40,15 @@ def sample(key, symbol):
         data = {x['id']: x['result'] for x in response.json()['data'] if not x.get('errors')}
     def scalar(v):
         return v[-1] if isinstance(v, list) else v
-    direction = str(scalar(data['supertrend']['valueAdvice'])).lower()
+    directions = {v: str(scalar(data[v]['valueAdvice'])).lower()
+                  for v in ('supertrend', 'st2', 'st3')}
     values = [float(scalar(data[n]['value'])) for n in names[1:]]
-    if direction not in ('long', 'short') or not all(map(math.isfinite, values)):
+    if not set(directions.values()) <= {'long', 'short'} or not all(map(math.isfinite, values)):
         raise ValueError()
-    return direction, *values
+    return {v: (direction, *values) for v, direction in directions.items()}
 
 
-def record(db, symbol, slot, quote):
+def record(db, symbol, slot, quote, eligible=True):
     direction, rsi, adx, price, high = quote
     if price <= 0 or high < price:
         raise ValueError()
@@ -61,7 +64,7 @@ def record(db, symbol, slot, quote):
                 db.execute('update trades set closed=? where symbol=? and opened=?',
                            (slot, symbol, opened))
                 return 'TP'
-        elif direction == 'long' and rsi >= 50 and adx >= 20:
+        elif eligible and direction == 'long' and rsi >= 50 and adx >= 20:
             db.execute('insert into trades values (?,?,?,null)', (symbol, slot, price))
             return 'LONG'
 
@@ -98,7 +101,7 @@ def sheet_rows(db):
     return rows
 
 
-def publish(db, log):
+def publish(db, log, title):
     try:
         from __main__ import _get_gspread_client, GOOGLE_SHEETS_ID
         from gspread.exceptions import WorksheetNotFound
@@ -107,7 +110,6 @@ def publish(db, log):
             client.set_timeout(12)
         book = client.open_by_key(GOOGLE_SHEETS_ID)
         rows = sheet_rows(db)
-        title = "SuperTrend Sanal"
         try:
             tab = book.worksheet(title)
         except WorksheetNotFound:
@@ -119,9 +121,9 @@ def publish(db, log):
         if len(rows) > tab.row_count:
             tab.resize(rows=len(rows)+500)
         tab.update(range_name="A1:K"+str(len(rows)), values=rows, raw=True)
-        log(f"[ST PAPER] Sheets OK trades={len(rows)-1} tab={tab.id}")
+        log(f"[ST PAPER] {title} Sheets OK trades={len(rows)-1} tab={tab.id}")
     except Exception as exc:
-        log(f"[ST PAPER] Sheets error {type(exc).__name__}")
+        log(f"[ST PAPER] {title} Sheets error {type(exc).__name__}")
 
 
 def run(directory, log):
@@ -130,9 +132,13 @@ def run(directory, log):
         log('[ST PAPER] missing key')
         return
     os.makedirs(directory, exist_ok=True)
-    db = sqlite3.connect(os.path.join(directory, 'supertrend_paper.sqlite'))
-    setup(db)
-    publish(db, log)
+    trackers = {}
+    for variant, title in [('supertrend', 'SuperTrend Sanal'), ('st2', 'ST 2 Sanal'),
+                           ('st3', 'ST 3 Sanal')]:
+        db = sqlite3.connect(os.path.join(directory, variant + '_paper.sqlite'))
+        setup(db)
+        trackers[variant] = (db, title)
+        publish(db, log, title)
     ranks, refresh = [], 0
     while True:
         slot = int(time.time() // 900)
@@ -149,20 +155,22 @@ def run(directory, log):
                     refresh = time.time() + 3600
                 except Exception as exc:
                     log('[ST PAPER] rank error ' + type(exc).__name__)
-            opened = [x[0] for x in db.execute('select symbol from trades where closed is null')]
+            opened = [x[0] for db, _ in trackers.values() for x in db.execute('select symbol from trades where closed is null')]
             symbols = list(dict.fromkeys(opened + ranks))
             ok = 0
             for symbol in symbols:
                 if int(time.time() // 900) != slot:
                     break
                 try:
-                    quote = sample(key, symbol)
+                    quotes = sample(key, symbol)
                     if int(time.time() // 900) != slot:
                         break
-                    event = record(db, symbol, slot, quote)
+                    for variant, (db, title) in trackers.items():
+                        quote = quotes[variant]
+                        event = record(db, symbol, slot, quote, symbol in ranks)
+                        if event or not ok:
+                            log(f'[ST PAPER] {title} {symbol} {event or "data OK"} {quote}')
                     ok += 1
-                    if event or ok == 1:
-                        log(f'[ST PAPER] {symbol} {event or "data OK"} {quote}')
                 except requests.HTTPError as exc:
                     code = exc.response.status_code
                     log(f'[ST PAPER] {symbol} HTTP {code}')
@@ -174,5 +182,6 @@ def run(directory, log):
             log(f'[ST PAPER] slot={slot} valid={ok}/{len(symbols)}')
         except Exception as exc:
             log('[ST PAPER] ' + type(exc).__name__)
-        publish(db, log)
+        for db, title in trackers.values():
+            publish(db, log, title)
         time.sleep(max(5, (slot+1)*900 + 12 - time.time()))
