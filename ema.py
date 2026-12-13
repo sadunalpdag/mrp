@@ -16095,6 +16095,12 @@ def main():
             log(f"[DAY TRADER WS START ERR] {type(error).__name__}; V2 unaffected")
     log(f"[START] CRASH BOUNCE V2 ONLY; Fibonacci disabled; executor={_CRASH_NIGHT.summary() if _CRASH_NIGHT else 'off'}")
     # REST cooldown applies only to metadata/history; WS may start immediately.
+    try:
+        import threading as _st_threading
+        from supertrend_paper import run as _st_run
+        _st_threading.Thread(target=_st_run, args=(DATA_DIR, log), daemon=True, name="st-paper").start()
+    except Exception as exc:
+        log(f"[ST PAPER] startup error {type(exc).__name__}")
     _crash_bounce_worker()
 
 # ===================== ENTRY =====================
