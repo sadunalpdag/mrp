@@ -73,6 +73,57 @@ def setup(db):
     """)
 
 
+def sheet_rows(db):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Paris")
+
+    def stamp(slot):
+        return datetime.fromtimestamp(slot * 900, tz).strftime("%Y-%m-%d %H:%M")
+
+    rows = [["Sanal giriş (Paris)", "Coin", "Durum", "Giriş USDT", "TP %1 USDT",
+             "RSI", "ADX", "Son kapanış", "Son mum kapanışı (Paris)", "TP (Paris)", "TP dakika"]]
+    for sym, start, entry, end, rsi, adx, last, slot in db.execute("""
+        SELECT t.symbol,t.opened,t.entry,t.closed,s.rsi,s.adx,q.price,q.slot
+        FROM trades t LEFT JOIN samples s ON s.symbol=t.symbol AND s.slot=t.opened
+        LEFT JOIN samples q ON q.symbol=t.symbol AND q.slot=coalesce(t.closed,
+            (SELECT max(slot) FROM samples WHERE symbol=t.symbol))
+        ORDER BY t.opened DESC,t.symbol
+    """):
+        rows.append([stamp(start), sym, "TP" if end else "Açık", entry, round(entry*1.01, 14),
+                     round(rsi, 2) if rsi is not None else "",
+                     round(adx, 2) if adx is not None else "", last,
+                     stamp(slot) if slot else "", stamp(end) if end else "",
+                     (end-start)*15 if end else ""])
+    return rows
+
+
+def publish(db, log):
+    try:
+        from __main__ import _get_gspread_client, GOOGLE_SHEETS_ID
+        from gspread.exceptions import WorksheetNotFound
+        client = _get_gspread_client()
+        if hasattr(client, "set_timeout"):
+            client.set_timeout(12)
+        book = client.open_by_key(GOOGLE_SHEETS_ID)
+        rows = sheet_rows(db)
+        title = "SuperTrend Sanal"
+        try:
+            tab = book.worksheet(title)
+        except WorksheetNotFound:
+            tab = book.add_worksheet(title=title, rows=max(1000, len(rows)), cols=11)
+            tab.freeze(rows=1)
+        header = tab.row_values(1)
+        if header and header != rows[0]:
+            raise ValueError("unexpected header")
+        if len(rows) > tab.row_count:
+            tab.resize(rows=len(rows)+500)
+        tab.update(range_name="A1:K"+str(len(rows)), values=rows, raw=True)
+        log(f"[ST PAPER] Sheets OK trades={len(rows)-1} tab={tab.id}")
+    except Exception as exc:
+        log(f"[ST PAPER] Sheets error {type(exc).__name__}")
+
+
 def run(directory, log):
     key = os.getenv('supertrend') or os.getenv('Supertrend')
     if not key:
@@ -81,6 +132,7 @@ def run(directory, log):
     os.makedirs(directory, exist_ok=True)
     db = sqlite3.connect(os.path.join(directory, 'supertrend_paper.sqlite'))
     setup(db)
+    publish(db, log)
     ranks, refresh = [], 0
     while True:
         slot = int(time.time() // 900)
@@ -122,4 +174,5 @@ def run(directory, log):
             log(f'[ST PAPER] slot={slot} valid={ok}/{len(symbols)}')
         except Exception as exc:
             log('[ST PAPER] ' + type(exc).__name__)
+        publish(db, log)
         time.sleep(max(5, (slot+1)*900 + 12 - time.time()))
