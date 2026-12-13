@@ -564,7 +564,7 @@ class NightExecutor:
         return os.getenv('CRASH_AUTO_POSITION_SIZING_ENABLED', '0') == '1'
 
     def _daily_size_update(self):
-        """Once per Paris day, size new orders from yesterday's closing equity.
+        """Once per Paris day, size new orders from live Binance margin equity.
 
         Manual Telegram amount remains valid until the following midnight.
         Missing/invalid snapshots preserve the existing amount; no change to
@@ -573,7 +573,7 @@ class NightExecutor:
         self.auto_sizing_pending = False
         if not self._auto_sizing_on():
             return
-        from crash_equity_sizing import previous_day_closing_equity, one_third_amount
+        from crash_equity_sizing import one_third_amount
         now = self.clock()
         today = day(now)
         state = self.state['auto_position_sizing']
@@ -586,26 +586,25 @@ class NightExecutor:
             return
         if state.get('day') == today:
             return
-        if now < self.next_auto_sizing_check:
+        # Never reprice intraday on a restart or missed midnight.
+        if datetime.fromtimestamp(now, ZONE).hour != 0 or datetime.fromtimestamp(now, ZONE).minute >= 10:
+            if state.get('missed_live_day') != today:
+                state['missed_live_day'] = today
+                self.save()
+                self.log(f'[CRASH AUTO SIZE] {today} midnight window missed; budget preserved')
+            return
+        if now < max(self.next_auto_sizing_check, getattr(self.broker, 'cooldown_until', 0)):
             return
         self.next_auto_sizing_check = now + 60
-        path = os.path.join(os.path.abspath(os.getenv('DATA_DIR', '/data')),
-                            'daily_profit_lock_paper.json')
-        observation = previous_day_closing_equity(path, now)
-        if observation is None:
-            if state.get('reason') != 'WAIT_PREVIOUS_DAY_CLOSE':
-                state['reason'] = 'WAIT_PREVIOUS_DAY_CLOSE'
-                self.save()
-                self.log('[CRASH AUTO SIZE] previous day close unavailable; previous BUY budget preserved; TP unchanged')
-            return
-        equity, sampled = observation
         try:
+            account = self.broker.request('GET', '/fapi/v3/account')
+            sampled = self.clock()
+            if day(sampled) != today or not 0 <= sampled - now <= 30:
+                raise ValueError('STALE_ACCOUNT')
+            equity = D(str(account['totalMarginBalance']))
             amount = one_third_amount(equity)
-        except ValueError:
-            if state.get('reason') != 'INVALID_PREVIOUS_DAY_CLOSE':
-                state['reason'] = 'INVALID_PREVIOUS_DAY_CLOSE'
-                self.save()
-                self.log('[CRASH AUTO SIZE] closing equity outside supported 1-1000 USDT budget; previous budget preserved')
+        except Exception as exc:
+            self.log(f'[CRASH AUTO SIZE] live equity unavailable or invalid ({type(exc).__name__}); budget preserved')
             return
         previous = self.position_usdt
         settings = dict(self.state.get('trade_settings') or {})
@@ -613,10 +612,10 @@ class NightExecutor:
         self.state['trade_settings'] = settings
         state.update(day=today, baseline_equity=str(equity),
                      last_amount=str(amount), baseline_at=sampled,
-                     reason='PREVIOUS_CLOSE_THIRD_CEILING')
+                     reason='LIVE_MARGIN_THIRD_CEILING')
         self.position_usdt = amount
         self.save()
-        self.log(f'[CRASH AUTO SIZE] Paris day={today} previous_close_equity={equity} USDT; '
+        self.log(f'[CRASH AUTO SIZE] Paris day={today} live_margin_equity={equity} USDT; '
                  f'new BUY budget {previous} -> {amount} USDT; ceil(equity/3); '
                  'once daily; existing orders and TP unchanged')
 
@@ -2257,6 +2256,7 @@ class NightExecutor:
                 done.set()
         # Resolve persisted live profit locks BEFORE processing any new BUY.
         self.profit_lock.step()
+        self._daily_size_update()
         if self.profit_lock.locked():
             # The close coordinator exclusively owns exchange TP orders now.
             # Legacy TP repair would resurrect orders intentionally replaced
@@ -2264,9 +2264,6 @@ class NightExecutor:
             # Fresh Binance positions/orders are polled by profit_lock.step().
             self.deliver_pending()
             return
-        # Same serialized executor thread as BUY/TP decisions. The paper
-        # observer performs its own independent GET requests; none added here.
-        self._daily_size_update()
         # A rate-limit pause suppresses exchange calls, not Telegram delivery/controls.
         if self.clock() < getattr(self.broker, 'cooldown_until', 0):
             self.deliver_pending()
