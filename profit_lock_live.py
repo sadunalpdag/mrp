@@ -972,6 +972,9 @@ class LiveProfitLock:
                     self._save(new)
                     self._alert("Hedefe ulaşıldı; yalnız LIMIT kapanış başlatıldı. "
                                 "Yeni alımlar kilitlendi.")
+                    # Dispatch once in the trigger poll, after persisting the frozen plan.
+                    if new["phase"] == "CLOSING" and new.get("one_shot_v2"):
+                        self._one_shot_close()
                 elif new != st:
                     self._save(new)
                 return
