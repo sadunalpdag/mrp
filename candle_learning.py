@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import formation_paper_ohlcv as candles
 
 LOG=logging.getLogger(__name__)
+CANDLE_LEARNING_ENABLED = False  # Paused; keep database and Sheets history intact.
 BAR=900000
 PARIS=ZoneInfo("Europe/Paris")
 HOURS=(8,24)
@@ -30,6 +31,8 @@ def db():
     return c
 
 def ingest(board,tf,now):
+    if not CANDLE_LEARNING_ENABLED:
+        return
     from candlestick_paper import _number,_ms
     count=0
     with db() as c:
@@ -74,6 +77,8 @@ def outcome(rows,entry,entry_ms):
             (min(b[3] for b in rows)/entry-1)*100,len(rows))
 
 def settle(c,now):
+    if not CANDLE_LEARNING_ENABLED:
+        return
     for r in c.execute("SELECT * FROM cases WHERE done=0 AND entry_ms+horizon*3600000<=? ORDER BY entry_ms",(now,)).fetchall():
         start=(r["entry_ms"]+BAR-1)//BAR*BAR
         end=(r["entry_ms"]+r["horizon"]*3600000)//BAR*BAR
@@ -85,6 +90,8 @@ def settle(c,now):
     c.commit()
 
 def sync(c):
+    if not CANDLE_LEARNING_ENABLED:
+        return
     if not c.execute("SELECT 1 FROM cases WHERE dirty=1 LIMIT 1").fetchone():
         return
     import gspread
@@ -133,6 +140,8 @@ def sync(c):
     c.commit()
 
 def archive(c,now):
+    if not CANDLE_LEARNING_ENABLED:
+        return
     from btc_hourly_direction import _r2_client
     today=datetime.fromtimestamp(now/1000,PARIS).date()
     days={(today-timedelta(days=i)).isoformat() for i in (0,1,2)}
@@ -157,6 +166,8 @@ def archive(c,now):
         c.commit()
 
 def step(now):
+    if not CANDLE_LEARNING_ENABLED:
+        return
     with db() as c:
         settle(c,now)
         for fn,args in ((sync,(c,)),(archive,(c,now))):
