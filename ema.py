@@ -16139,7 +16139,7 @@ def _btc_st_signal(rows, boundary, ma=False):
             lower,upper = lo,hi
             history.append((int(b[6])+1,old,side,c))
         prev = c
-    return history[-96:]
+    return history
 
 
 def _btc_st_rows(st, ma):
@@ -16155,18 +16155,29 @@ def _btc_st_rows(st, ma):
         stamp = datetime.fromtimestamp(t/1000,timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M")
         result.append([stamp,p,label(b),label(y),"İkisi de "+b if b==y else "Ayrışıyor",
                        change(a,b),change(x,y)])
-    for i, row in enumerate(result):
-        if i+1 == len(result):
-            row.extend(["","","Bekliyor","Bekliyor"])
-            continue
-        close = result[i+1][1]
-        delta = close-row[1]
-        def score(signal):
-            if delta == 0:
-                return "Yatay"
-            return "Doğru" if (delta>0)==signal.endswith("BUY") else "Yanlış"
-        row.extend([close,round(100*delta/row[1],4),score(row[2]),score(row[3])])
     return result[::-1]
+
+
+def _btc_flip_scores(rows, refs=None):
+    refs = list(refs or [None, None])
+    scores = []
+    for row in reversed(rows):
+        price = float(row[1])
+        outcomes = []
+        for k in range(2):
+            if "→" in row[5+k]:
+                refs[k] = price
+                outcome = "Yeni sinyal"
+            elif refs[k] is None:
+                outcome = "Referans yok"
+            elif price == refs[k]:
+                outcome = "Yatay"
+            else:
+                correct = (price > refs[k]) == row[2+k].endswith("BUY")
+                outcome = "Doğru" if correct else "Yanlış"
+            outcomes.append(outcome)
+        scores.append([v if v is not None else "" for v in refs] + outcomes)
+    return scores[::-1]
 
 
 def _btc_st_publish(rows):
@@ -16174,6 +16185,10 @@ def _btc_st_publish(rows):
     title = "BTCUSDT 15 dk"
     header = ["Kapanış (TSİ)","Spot USDT","SuperTrend 10×3","ST MA · EMA100 / 10×0,5",
               "Ortak durum","SuperTrend değişimi","ST MA değişimi", "Sonraki kapanış", "15 dk değişim (%)", "ST · 15 dk sonuç", "ST MA · 15 dk sonuç"]
+    legacy = header
+    header = legacy[:7] + ["ST son dönüş fiyatı","ST MA son dönüş fiyatı","ST sonuç","ST MA sonuç"]
+    seed = _btc_flip_scores(rows)
+    rows = rows[:96]
     client = _get_gspread_client()
     if hasattr(client,"set_timeout"):
         client.set_timeout(12)
@@ -16183,7 +16198,7 @@ def _btc_st_publish(rows):
     except WorksheetNotFound:
         tab = book.add_worksheet(title=title,rows=100,cols=11)
     current = tab.row_values(1)
-    if current and current not in (header,header[:7]):
+    if current and current not in (header,header[:7],legacy):
         raise ValueError("unexpected BTC header")
     if tab.col_count < 11:
         tab.resize(cols=11)
@@ -16201,18 +16216,26 @@ def _btc_st_publish(rows):
     fresh = [row for row in rows if not latest or row[0]>latest[0]]
     if fresh:
         tab.insert_rows(fresh,row=2,value_input_option="RAW")
-    # Resolve the previously pending candle, including on restart or migration.
-    dates = [v[0] if v else "" for v in tab.get("A2:A"+str(len(rows)+1))]
-    if dates != [r[0] for r in rows]:
+    # Rebuild from recorded flips, including history predating the scoring change.
+    recorded = tab.get("A2:G", value_render_option="UNFORMATTED_VALUE")
+    if [r[0] for r in recorded[:len(rows)]] != [r[0] for r in rows]:
         raise ValueError("unexpected BTC time series")
-    tab.update(range_name="H2:K"+str(len(rows)+1),values=[r[7:] for r in rows],raw=True)
-    check = tab.row_values(2)
-    evaluated = tab.row_values(3)
-    if evaluated[9:] != rows[1][9:]:
-        raise ValueError("BTC score readback")
-    log(f"[BTC ST15] verified {evaluated[0]} results={evaluated[9:]}")
-    if not check or check[0]!=rows[0][0] or check[2:]!=rows[0][2:]:
+    refs = [None, None]
+    if len(recorded) <= len(seed):
+        refs = [v or None for v in seed[len(recorded)-1][:2]]
+    first = []
+    if current == header:
+        first = tab.row_values(len(recorded)+1, value_render_option="UNFORMATTED_VALUE")
+        for k in range(2):
+            if len(first)>7+k and first[7+k] != "":
+                refs[k] = float(first[7+k])
+    values = _btc_flip_scores(recorded, refs)
+    count = len(values) if current != header or len(first)<11 or first[9:] != values[-1][2:] else max(2,len(fresh))
+    tab.update(range_name="H2:K"+str(count+1),values=values[:count],raw=True)
+    check = tab.row_values(2, value_render_option="UNFORMATTED_VALUE")
+    if check[:7] != rows[0] or check[7:] != values[0]:
         raise ValueError("BTC sheet readback")
+    log(f"[BTC ST15] verified {check[0]} results={check[9:]}")
     log(f"[BTC ST15] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
 
 
