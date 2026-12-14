@@ -295,7 +295,7 @@ def followups(db, now):
             except Exception as exc:
                 LOG.warning("Bull patterns 24h followup: %s",type(exc).__name__)
         if obj["payload"].get("complete_8h") or obj["payload"].get("complete_24h"):
-            _wick_followup(obj)
+            # Bull Wick Learning paused. Keep the parent research records.
             _store(db,obj)
         if obj["outcome_24h"]:
             # Allow the bounded research queue to catch up before archiving.
@@ -369,31 +369,7 @@ def _sheet(db):
                 p.get("video_shadow",{}).get("setup_status",""),
                 p.get("video_shadow",{}).get("outcome_24h",{}).get("result","")])
         sheet.update(range_name="A1",values=values)
-        try:
-            wick_sheet = book.worksheet("BULL_WICK_LEARNING")
-        except gspread.WorksheetNotFound:
-            wick_sheet = book.add_worksheet(title="BULL_WICK_LEARNING",rows=1500,cols=20)
-        wick_values = [["ID","Coin","Pattern","TF","Initial status","Initial position",
-                        "Signal UTC","Wick/body","Wick/range","Wick volume","Confirmation body %",
-                        "Entry UTC","Paper entry","Target","TP 8h","TP 24h",
-                        "TP minutes","Pre-TP drawdown % (excl TP bar)","TP bar low %",
-                        "Entry advantage %"]]
-        for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
-            r=dict(row); p=json.loads(r["payload"]); m=p.get("wick_shadow",{})
-            a=m.get("outcome_8h",{}); b=m.get("outcome_24h",{}); w=b or a
-            initial=(p.get("observations") or [{}])[0]
-            entry=w.get("entry")
-            wick_values.append([r["id"],r["symbol"],r["kind"],r["tf"],
-                p.get("initial_status",""),initial.get("position"),
-                datetime.fromtimestamp(r["first_ms"]/1000,timezone.utc).isoformat(),
-                w.get("wick_ratio",""),w.get("wick_range_ratio",""),w.get("wick_volume",""),
-                w.get("confirmation_body_pct",""),
-                datetime.fromtimestamp(w["entry_ms"]/1000,timezone.utc).isoformat() if entry else "",
-                entry or "",w.get("target",""),a.get("result","PENDING"),b.get("result","PENDING"),
-                w.get("tp_minutes",""),w.get("pre_tp_drawdown_pct",""),w.get("tp_bar_low_pct",""),
-                100*(1-entry/r["entry"]) if entry and r["entry"] else ""])
-        wick_sheet.update(range_name="A1",values=wick_values)
-        print("[BULL WICK SHEETS] updated rows=%d" % (len(wick_values)-1),flush=True)
+        # Preserve existing BULL_WICK_LEARNING history without further writes.
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
         LOG.info("Bull patterns Sheets updated rows=%d",len(values)-1)
     except Exception as exc:

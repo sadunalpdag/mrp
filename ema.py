@@ -16155,6 +16155,17 @@ def _btc_st_rows(st, ma):
         stamp = datetime.fromtimestamp(t/1000,timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M")
         result.append([stamp,p,label(b),label(y),"İkisi de "+b if b==y else "Ayrışıyor",
                        change(a,b),change(x,y)])
+    for i, row in enumerate(result):
+        if i+1 == len(result):
+            row.extend(["","","Bekliyor","Bekliyor"])
+            continue
+        close = result[i+1][1]
+        delta = close-row[1]
+        def score(signal):
+            if delta == 0:
+                return "Yatay"
+            return "Doğru" if (delta>0)==signal.endswith("BUY") else "Yanlış"
+        row.extend([close,round(100*delta/row[1],4),score(row[2]),score(row[3])])
     return result[::-1]
 
 
@@ -16162,7 +16173,7 @@ def _btc_st_publish(rows):
     from gspread.exceptions import WorksheetNotFound
     title = "BTCUSDT 15 dk"
     header = ["Kapanış (TSİ)","Spot USDT","SuperTrend 10×3","ST MA · EMA100 / 10×0,5",
-              "Ortak durum","SuperTrend değişimi","ST MA değişimi"]
+              "Ortak durum","SuperTrend değişimi","ST MA değişimi", "Sonraki kapanış", "15 dk değişim (%)", "ST · 15 dk sonuç", "ST MA · 15 dk sonuç"]
     client = _get_gspread_client()
     if hasattr(client,"set_timeout"):
         client.set_timeout(12)
@@ -16170,25 +16181,36 @@ def _btc_st_publish(rows):
     try:
         tab = book.worksheet(title)
     except WorksheetNotFound:
-        tab = book.add_worksheet(title=title,rows=100,cols=7)
+        tab = book.add_worksheet(title=title,rows=100,cols=11)
     current = tab.row_values(1)
-    if current and current != header:
+    if current and current not in (header,header[:7]):
         raise ValueError("unexpected BTC header")
-    if not current:
+    if tab.col_count < 11:
+        tab.resize(cols=11)
+    if current != header:
         tab.freeze(rows=1)
-        tab.format("A1:G1",{"backgroundColor":{"red":0.07,"green":0.19,"blue":0.31},
+        tab.format("A1:K1",{"backgroundColor":{"red":0.07,"green":0.19,"blue":0.31},
                             "textFormat":{"bold":True,"foregroundColor":{"red":1,"green":1,"blue":1}},
                             "wrapStrategy":"WRAP"})
         book.batch_update({"requests":[{"updateDimensionProperties":{
             "range":{"sheetId":tab.id,"dimension":"COLUMNS","startIndex":i,"endIndex":i+1},
             "properties":{"pixelSize":width},"fields":"pixelSize"}}
-            for i,width in enumerate([165,110,155,210,130,175,155])]})
-        tab.update(range_name="A1:G1",values=[header],raw=True)
+            for i,width in enumerate([165,110,155,210,130,175,155,145,145,145,165])]})
+        tab.update(range_name="A1:K1",values=[header],raw=True)
     latest = tab.row_values(2)
     fresh = [row for row in rows if not latest or row[0]>latest[0]]
     if fresh:
         tab.insert_rows(fresh,row=2,value_input_option="RAW")
+    # Resolve the previously pending candle, including on restart or migration.
+    dates = [v[0] if v else "" for v in tab.get("A2:A"+str(len(rows)+1))]
+    if dates != [r[0] for r in rows]:
+        raise ValueError("unexpected BTC time series")
+    tab.update(range_name="H2:K"+str(len(rows)+1),values=[r[7:] for r in rows],raw=True)
     check = tab.row_values(2)
+    evaluated = tab.row_values(3)
+    if evaluated[9:] != rows[1][9:]:
+        raise ValueError("BTC score readback")
+    log(f"[BTC ST15] verified {evaluated[0]} results={evaluated[9:]}")
     if not check or check[0]!=rows[0][0] or check[2:]!=rows[0][2:]:
         raise ValueError("BTC sheet readback")
     log(f"[BTC ST15] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
