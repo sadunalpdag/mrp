@@ -16106,7 +16106,9 @@ def main():
 
 # SuperTrend STRATEGY adapted from © KivancOzbilgic
 # This source code is subject to the Mozilla Public License 2.0 https://mozilla.org/MPL/2.0/
-def _btc_st_signal(rows, boundary):
+def _btc_st_signal(rows, boundary, ma=False):
+    history = []
+    ema = None
     bars = [b for b in rows if int(b[6]) < boundary]
     if len(bars) < 200 or any(int(b[0]) != boundary - i*900000 or
                               int(b[6]) != int(b[0])+899999
@@ -16117,10 +16119,13 @@ def _btc_st_signal(rows, boundary):
     side = "BUY"
     for i, b in enumerate(bars):
         h,l,c = map(float,b[2:5])
+        ema = c if ema is None else ema + (c-ema)*2/101
         tr = h-l if prev is None else max(h-l,abs(h-prev),abs(l-prev))
         atr = atr + tr/10 if i < 10 else 0.9*atr + 0.1*tr
         if i >= 9:
             lo,hi = (h+l)/2-3*atr, (h+l)/2+3*atr
+            if ma:
+                lo,hi = ema-0.5*atr,ema+0.5*atr
             old = side
             if lower is not None:
                 if side == "SELL" and c > upper:
@@ -16132,8 +16137,61 @@ def _btc_st_signal(rows, boundary):
                 if prev < upper:
                     hi = min(hi,upper)
             lower,upper = lo,hi
+            history.append((int(b[6])+1,old,side,c))
         prev = c
-    return old,side,c
+    return history[-96:]
+
+
+def _btc_st_rows(st, ma):
+    from datetime import datetime, timezone, timedelta
+    def label(s):
+        return "🟢 BUY" if s == "BUY" else "🔴 SELL"
+    def change(a,b):
+        return a+" → "+b if a != b else "—"
+    result = []
+    for (t,a,b,p),(u,x,y,q) in zip(st,ma):
+        if t != u or p != q:
+            raise ValueError("unaligned candles")
+        stamp = datetime.fromtimestamp(t/1000,timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M")
+        result.append([stamp,p,label(b),label(y),"İkisi de "+b if b==y else "Ayrışıyor",
+                       change(a,b),change(x,y)])
+    return result[::-1]
+
+
+def _btc_st_publish(rows):
+    from gspread.exceptions import WorksheetNotFound
+    title = "BTCUSDT 15 dk"
+    header = ["Kapanış (TSİ)","Spot USDT","SuperTrend 10×3","ST MA · EMA100 / 10×0,5",
+              "Ortak durum","SuperTrend değişimi","ST MA değişimi"]
+    client = _get_gspread_client()
+    if hasattr(client,"set_timeout"):
+        client.set_timeout(12)
+    book = client.open_by_key(GOOGLE_SHEETS_ID)
+    try:
+        tab = book.worksheet(title)
+    except WorksheetNotFound:
+        tab = book.add_worksheet(title=title,rows=100,cols=7)
+    current = tab.row_values(1)
+    if current and current != header:
+        raise ValueError("unexpected BTC header")
+    if not current:
+        tab.freeze(rows=1)
+        tab.format("A1:G1",{"backgroundColor":{"red":0.07,"green":0.19,"blue":0.31},
+                            "textFormat":{"bold":True,"foregroundColor":{"red":1,"green":1,"blue":1}},
+                            "wrapStrategy":"WRAP"})
+        book.batch_update({"requests":[{"updateDimensionProperties":{
+            "range":{"sheetId":tab.id,"dimension":"COLUMNS","startIndex":i,"endIndex":i+1},
+            "properties":{"pixelSize":width},"fields":"pixelSize"}}
+            for i,width in enumerate([165,110,155,210,130,175,155])]})
+        tab.update(range_name="A1:G1",values=[header],raw=True)
+    latest = tab.row_values(2)
+    fresh = [row for row in rows if not latest or row[0]>latest[0]]
+    if fresh:
+        tab.insert_rows(fresh,row=2,value_input_option="RAW")
+    check = tab.row_values(2)
+    if not check or check[0]!=rows[0][0] or check[2:]!=rows[0][2:]:
+        raise ValueError("BTC sheet readback")
+    log(f"[BTC ST15] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
 
 
 def _btc_st_watch():
@@ -16143,17 +16201,22 @@ def _btc_st_watch():
     db = sqlite3.connect(os.path.join(DATA_DIR,"btc_st_alert.sqlite"))
     db.execute("create table if not exists seen (bar integer primary key)")
     log("[BTC ST15] started spot ATR10 x3")
+    published = None
     while True:
         boundary = int((time.time()-6)//900)*900000
         try:
-            if not db.execute("select 1 from seen where bar=?", (boundary,)).fetchone():
+            if published != boundary:
                 for host in ("data-api.binance.vision","api.binance.com"):
                     try:
                         r = requests.get("https://"+host+"/api/v3/klines",params={
                             "symbol":"BTCUSDT","interval":"15m","limit":1000,
                             "endTime":boundary-1},timeout=12)
                         r.raise_for_status()
-                        old,side,price = _btc_st_signal(r.json(),boundary)
+                        bars = r.json()
+                        st = _btc_st_signal(bars,boundary)
+                        ma = _btc_st_signal(bars,boundary,True)
+                        _,old,side,price = st[-1]
+                        _,before,now,_ = ma[-1]
                         break
                     except Exception:
                         if host == "api.binance.com":
@@ -16162,15 +16225,22 @@ def _btc_st_watch():
                     claimed = db.execute("insert or ignore into seen values (?)",(boundary,)).rowcount
                 stamp = datetime.fromtimestamp(boundary/1000,timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M")
                 log(f"[BTC ST15] {stamp} TSİ {old}->{side} close={price}")
-                if claimed and old != side:
-                    icon = "🟢" if side == "BUY" else "🔴"
-                    sent = tg_send(f"{icon} BTCUSDT Spot | SuperTrend 15 dk\n{old} → {side}\nKapanış {price:.2f} USDT | {stamp} TSİ\nATR 10 × 3 | Yalnızca bildirim",source="BTC_ST15")
+                changes = [f"{name} {a} → {b}" for name,a,b in
+                           [("SuperTrend",old,side),("ST MA",before,now)] if a!=b]
+                retry = False
+                if claimed and changes:
+                    body = "\n".join(changes)
+                    sent = tg_send(f"BTCUSDT Spot | 15 dk\n{body}\nSuperTrend {side} · ST MA {now}\nKapanış {price:.2f} USDT | {stamp} TSİ\nYalnızca bildirim",source="BTC_ST15")
                     log(f"[BTC ST15] telegram={sent}")
                     if not sent:
                         with db:
                             db.execute("delete from seen where bar=?",(boundary,))
-                        time.sleep(60)
-                        continue
+                        retry = True
+                _btc_st_publish(_btc_st_rows(st,ma))
+                if retry:
+                    time.sleep(60)
+                    continue
+                published = boundary
             time.sleep(max(2,boundary/1000+906-time.time()))
         except Exception as exc:
             log(f"[BTC ST15] error {type(exc).__name__} {getattr(getattr(exc,'response',None),'status_code','')}")
