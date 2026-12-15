@@ -16093,6 +16093,7 @@ def main():
     try:
         import threading as _st_threading
         _st_threading.Thread(target=_btc_st_watch, daemon=True, name="btc-st15").start()
+        _st_threading.Thread(target=_btc_higher_watch, daemon=True, name="btc-higher").start()
         from supertrend_paper import run as _st_run
         _st_threading.Thread(target=_st_run, args=(DATA_DIR, log), daemon=True, name="st-paper").start()
     except Exception as exc:
@@ -16101,12 +16102,12 @@ def main():
 
 # SuperTrend STRATEGY adapted from © KivancOzbilgic
 # This source code is subject to the Mozilla Public License 2.0 https://mozilla.org/MPL/2.0/
-def _btc_st_signal(rows, boundary, ma=False):
+def _btc_st_signal(rows, boundary, ma=False, period=900000):
     history = []
     ema = None
     bars = [b for b in rows if int(b[6]) < boundary]
-    if len(bars) < 200 or any(int(b[0]) != boundary - i*900000 or
-                              int(b[6]) != int(b[0])+899999
+    if len(bars) < 200 or any(int(b[0]) != boundary - i*period or
+                              int(b[6]) != int(b[0])+period-1
                               for i,b in enumerate(reversed(bars),1)):
         raise ValueError("missing closed candle")
     prev = lower = upper = None
@@ -16175,9 +16176,8 @@ def _btc_flip_scores(rows, refs=None):
     return scores[::-1]
 
 
-def _btc_st_publish(rows):
+def _btc_st_publish(rows, title="BTCUSDT 15 dk"):
     from gspread.exceptions import WorksheetNotFound
-    title = "BTCUSDT 15 dk"
     header = ["Kapanış (TSİ)","Spot USDT","SuperTrend 10×3","ST MA · EMA100 / 10×0,5",
               "Ortak durum","SuperTrend değişimi","ST MA değişimi", "Sonraki kapanış", "15 dk değişim (%)", "ST · 15 dk sonuç", "ST MA · 15 dk sonuç"]
     legacy = header
@@ -16231,7 +16231,44 @@ def _btc_st_publish(rows):
     if check[:7] != rows[0] or check[7:] != values[0]:
         raise ValueError("BTC sheet readback")
     log(f"[BTC ST15] verified {check[0]} results={check[9:]}")
-    log(f"[BTC ST15] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
+    log(f"[{title}] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
+
+
+def _btc_higher_watch():
+    import time, requests, btc_flag_context
+    done, pending = {}, {}
+    btc_flag_context.higher_st = cache = {}
+    while True:
+        now = int(time.time()*1000) - 6000
+        for tf, period, title in (("1h",3600000,"BTCUSDT 1 saat"),
+                                  ("4h",14400000,"BTCUSDT 4 saat"),
+                                  ("1d",86400000,"BTCUSDT 1 gün")):
+            end = now//period*period
+            if done.get(tf) == end or pending.get(tf,(None,))[0] == end:
+                continue
+            for host in ("data-api.binance.vision","api.binance.com"):
+                try:
+                    r = requests.get("https://"+host+"/api/v3/klines",params={
+                        "symbol":"BTCUSDT","interval":tf,"limit":1000,"endTime":end-1},timeout=5)
+                    r.raise_for_status()
+                    bars = r.json()
+                    st = _btc_st_signal(bars,end,False,period)
+                    ma = _btc_st_signal(bars,end,True,period)
+                    cache[tf,end] = st[-1][2]
+                    cache.pop((tf,end-2*period),None)
+                    pending[tf] = (end,title,_btc_st_rows(st,ma))
+                    break
+                except Exception as exc:
+                    log(f"[BTC HTF] {tf} data {type(exc).__name__}")
+        for tf,(end,title,rows) in list(pending.items()):
+            try:
+                _btc_st_publish(rows,title)
+                done[tf] = end
+                del pending[tf]
+            except Exception as exc:
+                log(f"[BTC HTF] {tf} Sheets {type(exc).__name__}")
+        delay = (now//3600000+1)*3600+6-time.time()
+        time.sleep(max(1,min(90,delay)))
 
 
 def _btc_st_watch():
