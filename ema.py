@@ -16015,12 +16015,7 @@ def main():
         log("[CRASH REST PRIORITY ERROR] " + type(exc).__name__
             + "; paper Binance calls retain independent low budget")
     # TickerDB daily US stock paper research; independent, opt-in, no trading.
-    if os.getenv("STOCK_BULL_FLAG_PAPER_ENABLED", "0") == "1":
-        try:
-            from stock_bull_flag_paper import start as _stock_bull_flag_start
-            log("[STOCK BULL FLAG PAPER] started=%s" % _stock_bull_flag_start())
-        except Exception as exc:
-            log("[STOCK BULL FLAG PAPER START ERR] " + type(exc).__name__)
+    log("[STOCK BULL FLAG PAPER] disabled")
     # Bull Flag paper-only research; no broker imports or real orders.
     if os.getenv("BULL_FLAG_PAPER_ENABLED", "0") == "1":
         try:
@@ -16262,6 +16257,8 @@ def _btc_st_watch():
                         ma = _btc_st_signal(bars,boundary,True)
                         _,old,side,price = st[-1]
                         _,before,now,_ = ma[-1]
+                        import btc_flag_context
+                        btc_flag_context.publish(boundary, side, now)
                         break
                     except Exception:
                         if host == "api.binance.com":
