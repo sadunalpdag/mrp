@@ -353,13 +353,13 @@ def _sheet(db):
         try:
             sheet = book.worksheet("BULL_PATTERNS_LEARNING")
         except gspread.WorksheetNotFound:
-            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=21)
-        if sheet.col_count < 21:
-            sheet.resize(cols=21)
+            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=24)
+        if sheet.col_count < 24:
+            sheet.resize(cols=24)
         values = [["ID","Coin","Pattern","TF","First UTC","Last UTC","Status",
                    "Position","Lower","Upper","TP 1% target","Paper entry",
                    "TP 8h","TP 24h","Observations","24h closed bars",
-                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m"]]
+                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"]]
         for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
             r=dict(row); p=json.loads(r["payload"]); latest=p.get("latest",{})
             values.append([r["id"],r["symbol"],r["kind"],r["tf"],
@@ -370,7 +370,8 @@ def _sheet(db):
                 r["outcome_8h"] or "",r["outcome_24h"] or "",
                 len(p.get("observations",[])),len(p.get("candles_24h",[])),
                 p.get("video_shadow",{}).get("setup_status",""),
-                p.get("video_shadow",{}).get("outcome_24h",{}).get("result",""),p.get("btc_st",""),p.get("btc_ma",""),p.get("btc_direction","")])
+                p.get("video_shadow",{}).get("outcome_24h",{}).get("result",""),p.get("btc_st",""),p.get("btc_ma",""),p.get("btc_direction",""),
+                *[p.get("btc_st_"+tf,"") for tf in ("1h","4h","1d")]])
         sheet.update(range_name="A1",values=values)
         # Preserve existing BULL_WICK_LEARNING history without further writes.
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
@@ -386,6 +387,16 @@ def step():
     db=database()
     try:
         st, ma, btc = btc_flag_context.direction(now)
+        higher = {}
+        deadline = time.monotonic() + 15
+        while True:
+            cache = getattr(btc_flag_context, "higher_st", {})
+            for tf, period in (("1h",3600000),("4h",14400000),("1d",86400000)):
+                higher["btc_st_"+tf] = cache.get((tf,now//period*period),"VERİ YOK")
+            if "VERİ YOK" not in higher.values() or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
+        print("[FLAG BTC HTF]", higher, flush=True)
         print("[FLAG BTC] direction=%s" % btc, flush=True)
         fresh=0
         bear_count=0
@@ -437,7 +448,7 @@ def step():
                         _store(db,obj)
                         continue
                     bars,complete=[],False
-                    payload={"btc_st":st,"btc_ma":ma,"btc_direction":btc,"schema":"bull_patterns_learning_v2","id":ident,
+                    payload={**higher,"btc_st":st,"btc_ma":ma,"btc_direction":btc,"schema":"bull_patterns_learning_v2","id":ident,
                              "symbol":sym,"tf":tf,"kind":kind,
                              "first_ms":now,"original_pattern":item,
                              "initial_status":status,"entry_model":"SIGNAL_MARKET_V2",
