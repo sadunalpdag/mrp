@@ -5,7 +5,7 @@ import sys
 import types
 
 import bull_pattern_entry_policy as policy
-from closed_trades_report import build_rows, merge_history, HEADERS
+from closed_trades_report import build_rows, merge_history, HEADERS, record_untracked_profit_close
 
 
 class MorningStarTests(unittest.TestCase):
@@ -83,6 +83,32 @@ class ClosedReportTests(unittest.TestCase):
         missing = merge_history(build_rows({}), old)
         self.assertEqual({row[0]: row[-1] for row in missing[1:]}["same"], "BİLİNMİYOR - kayıt yok")
 
+
+    def test_reconciled_fill_without_qty_is_reported(self):
+        base = dict(symbol="BTCUSDT", phase="CLOSED_EXTERNALLY", flat_confirmed_at=1800003600)
+        rows = build_rows({
+            "filled": dict(base, entry_reconcile_proof="LIVE_FLAT_AFTER_FILL"),
+            "absent": dict(base, entry_reconcile_proof="ORDER_NOT_FOUND_FLAT"),
+            "zero": dict(base, filled_qty="0", entry_reconcile_proof="LIVE_FLAT_AFTER_FILL"),
+        })
+        self.assertEqual([row[0] for row in rows[1:]], ["filled"])
+        self.assertEqual(rows[1][15], "LIVE_FLAT_AFTER_FILL")
+
+    def test_untracked_profit_flat_is_durable_and_not_duplicated(self):
+        cycle = {"cycle_id": "1800000000000"}
+        snap = {"symbol": "BTCUSDT", "position_side": "LONG"}
+        state = {"orders": {}}
+        record_untracked_profit_close(state, cycle, snap, 1800003600)
+        record_untracked_profit_close(state, cycle, snap, 1800003700)
+        rows = build_rows(state["orders"], state["profit_report_closures"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][2], "Strateji doğrulanmadı")
+        self.assertEqual(rows[1][10], "")
+        self.assertEqual(rows[1][17], "KAPANDI")
+        tracked = {"orders": {"buy": dict(symbol="BTCUSDT", position_side="LONG",
+                   phase="CLOSED_EXTERNALLY", filled_qty="1", flat_confirmed_at=1800003600)}}
+        record_untracked_profit_close(tracked, cycle, snap, 1800003600)
+        self.assertNotIn("profit_report_closures", tracked)
 
     def test_blank_and_padded_sheet_header(self):
         for blank in ([], [[]], [[""]], [["", ""], ["", ""]]):

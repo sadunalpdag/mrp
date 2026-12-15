@@ -48,13 +48,48 @@ def paris(ts):
         return ""
 
 
-def build_rows(orders):
+def verified_fill(order):
+    # Reconciliation can prove a filled BUY and flat position without storing
+    # the historical quantity. Never treat a missing-order proof as a fill.
+    return (positive(order.get("filled_qty")) is not None
+            or (order.get("phase") == "CLOSED_EXTERNALLY"
+                and order.get("filled_qty") in (None, "")
+                and order.get("entry_reconcile_proof") == "LIVE_FLAT_AFTER_FILL"))
+
+
+def record_untracked_profit_close(state, cycle, snap, now):
+    """Report-only audit of a frozen position verified flat by the watcher."""
+    cycle_id = str(cycle.get("cycle_id") or "")
+    symbol, side = snap.get("symbol"), snap.get("position_side")
+    started = positive(cycle_id)
+    if not started or not symbol or not side:
+        return
+    started /= 1000
+    for order in state.get("orders", {}).values():
+        if (order.get("symbol") != symbol
+                or order.get("position_side", "BOTH") != side
+                or not verified_fill(order)):
+            continue
+        if order.get("phase") in ("PROTECTED", "TP_UNKNOWN"):
+            return
+        closed = positive(order.get("tp_filled_at") if order.get("phase") == "DONE"
+                          else order.get("flat_confirmed_at"))
+        if order.get("phase") in ("DONE", "CLOSED_EXTERNALLY") and closed and closed >= started:
+            return
+    key = "profit:" + cycle_id + ":" + symbol + ":" + side
+    state.setdefault("profit_report_closures", {}).setdefault(key, {
+        "symbol": symbol, "closed_at": now,
+        "verification": "PROFIT_ONE_SHOT_LIVE_FLAT",
+    })
+
+
+def build_rows(orders, profit_closures=None):
     result = []
     for sid, order in orders.items():
         if not isinstance(order, dict):
             continue
         phase = order.get("phase")
-        if phase not in ("DONE", "CLOSED_EXTERNALLY", "PROTECTED", "TP_UNKNOWN") or positive(order.get("filled_qty")) is None:
+        if phase not in ("DONE", "CLOSED_EXTERNALLY", "PROTECTED", "TP_UNKNOWN") or not verified_fill(order):
             continue
         key = order.get("strategy")
         strategy, tf = STRATEGIES.get(key, (str(key) if key else "Crash Bounce", ""))
@@ -66,7 +101,7 @@ def build_rows(orders):
             reason = ("Sabit kâr döngüsü (flat doğrulandı)"
                       if marker == "PROFIT_ONE_SHOT_LIVE_FLAT"
                       else "Harici kapanış / neden doğrulanmadı")
-            verified, time_source = marker, "Pozisyonun sıfır olduğu doğrulama zamanı"
+            verified, time_source = marker or str(order.get("entry_reconcile_proof") or ""), "Pozisyonun sıfır olduğu doğrulama zamanı"
             closed = positive(order.get("flat_confirmed_at"))
         else:
             reason, verified, time_source, closed = "", "", "", None
@@ -84,6 +119,18 @@ def build_rows(orders):
             cell(target_pct * 100 if target_pct is not None else None),
             cell(positive(order.get("tp_avg_price")) if phase == "DONE" else None),
             verified, time_source if closed else "", status,
+        ]))
+    for sid, event in (profit_closures or {}).items():
+        if not isinstance(event, dict) or event.get("verification") != "PROFIT_ONE_SHOT_LIVE_FLAT":
+            continue
+        closed = positive(event.get("closed_at"))
+        if not closed or not event.get("symbol"):
+            continue
+        result.append((closed, str(sid), [
+            str(sid), str(event["symbol"]), "Strateji doğrulanmadı", "", "", "",
+            "Sabit kâr döngüsü (flat doğrulandı; bot kaydı yok)", "", paris(closed),
+            "", "", "", "", "", "", event["verification"],
+            "Pozisyonun sıfır olduğu doğrulama zamanı", "KAPANDI",
         ]))
     result.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [HEADERS] + [r[2] for r in result]
@@ -128,4 +175,4 @@ def report(executor):
     orders = state.get("orders")
     if not isinstance(orders, dict):
         raise ValueError("CLOSED_REPORT_INVALID_ORDERS")
-    return build_rows(orders)
+    return build_rows(orders, state.get("profit_report_closures"))
