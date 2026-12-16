@@ -16102,7 +16102,7 @@ def main():
 
 # SuperTrend STRATEGY adapted from © KivancOzbilgic
 # This source code is subject to the Mozilla Public License 2.0 https://mozilla.org/MPL/2.0/
-def _btc_st_signal(rows, boundary, ma=False, period=900000):
+def _btc_st_signal(rows, boundary, ma=False, period=900000, bands=None):
     history = []
     ema = None
     bars = [b for b in rows if int(b[6]) < boundary]
@@ -16134,6 +16134,8 @@ def _btc_st_signal(rows, boundary, ma=False, period=900000):
                     hi = min(hi,upper)
             lower,upper = lo,hi
             history.append((int(b[6])+1,old,side,c))
+            if bands is not None:
+                bands.append((int(b[6])+1,side,c,upper if side=="SELL" else lower,atr))
         prev = c
     return history
 
@@ -16176,12 +16178,18 @@ def _btc_flip_scores(rows, refs=None):
     return scores[::-1]
 
 
-def _btc_st_publish(rows, title="BTCUSDT 15 dk"):
+def _btc_st_publish(rows, title="BTCUSDT 15 dk", metrics=None):
     from gspread.exceptions import WorksheetNotFound
     header = ["Kapanış (TSİ)","Spot USDT","SuperTrend 10×3","ST MA · EMA100 / 10×0,5",
               "Ortak durum","SuperTrend değişimi","ST MA değişimi", "Sonraki kapanış", "15 dk değişim (%)", "ST · 15 dk sonuç", "ST MA · 15 dk sonuç"]
     legacy = header
     header = legacy[:7] + ["ST son dönüş fiyatı","ST MA son dönüş fiyatı","ST sonuç","ST MA sonuç"]
+    base = header
+    span = "A1:K1"
+    if metrics:
+        import btc_flag_context
+        header = base + btc_flag_context.HEADERS
+        span = "A1:AC1"
     seed = _btc_flip_scores(rows)
     rows = rows[:96]
     client = _get_gspread_client()
@@ -16193,20 +16201,20 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk"):
     except WorksheetNotFound:
         tab = book.add_worksheet(title=title,rows=100,cols=11)
     current = tab.row_values(1)
-    if current and current not in (header,header[:7],legacy):
+    if current and current not in (header,header[:7],legacy,base):
         raise ValueError("unexpected BTC header")
-    if tab.col_count < 11:
-        tab.resize(cols=11)
+    if tab.col_count < len(header):
+        tab.resize(cols=len(header))
     if current != header:
         tab.freeze(rows=1)
-        tab.format("A1:K1",{"backgroundColor":{"red":0.07,"green":0.19,"blue":0.31},
+        tab.format(span,{"backgroundColor":{"red":0.07,"green":0.19,"blue":0.31},
                             "textFormat":{"bold":True,"foregroundColor":{"red":1,"green":1,"blue":1}},
                             "wrapStrategy":"WRAP"})
         book.batch_update({"requests":[{"updateDimensionProperties":{
             "range":{"sheetId":tab.id,"dimension":"COLUMNS","startIndex":i,"endIndex":i+1},
             "properties":{"pixelSize":width},"fields":"pixelSize"}}
             for i,width in enumerate([165,110,155,210,130,175,155,145,145,145,165])]})
-        tab.update(range_name="A1:K1",values=[header],raw=True)
+        tab.update(range_name=span,values=[header],raw=True)
     latest = tab.row_values(2)
     fresh = [row for row in rows if not latest or row[0]>latest[0]]
     if fresh:
@@ -16219,18 +16227,33 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk"):
     if len(recorded) <= len(seed):
         refs = [v or None for v in seed[len(recorded)-1][:2]]
     first = []
-    if current == header:
+    if current in (header,base):
         first = tab.row_values(len(recorded)+1, value_render_option="UNFORMATTED_VALUE")
         for k in range(2):
             if len(first)>7+k and first[7+k] != "":
                 refs[k] = float(first[7+k])
     values = _btc_flip_scores(recorded, refs)
-    count = len(values) if current != header or len(first)<11 or first[9:] != values[-1][2:] else max(2,len(fresh))
+    count = len(values) if current != header or len(first)<11 or first[9:11] != values[-1][2:] else max(2,len(fresh))
     tab.update(range_name="H2:K"+str(count+1),values=values[:count],raw=True)
+    if metrics:
+        n = len(rows) if current != header else min(len(rows),len(fresh)+21)
+        area = "L2:AC"+str(n+1)
+        prior = tab.get(area, value_render_option="UNFORMATTED_VALUE")
+        output = []
+        for i, computed in enumerate(metrics[:n]):
+            saved = list(prior[i]) if i<len(prior) else []
+            if len(saved)==18 and saved[-1]==computed[-1]:
+                for k in (6,7,14,15,16):
+                    if saved[k]=="":
+                        saved[k]=computed[k]
+                output.append(saved)
+            else:
+                output.append(computed)
+        tab.update(range_name=area,values=output,raw=True)
     check = tab.row_values(2, value_render_option="UNFORMATTED_VALUE")
-    if check[:7] != rows[0] or check[7:] != values[0]:
+    if check[:7] != rows[0] or check[7:11] != values[0] or (metrics and len(check)<29):
         raise ValueError("BTC sheet readback")
-    log(f"[BTC ST15] verified {check[0]} results={check[9:]}")
+    log(f"[BTC ST15] verified {check[0]} results={check[9:11]} distance={check[11:13]}")
     log(f"[{title}] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
 
 
@@ -16290,12 +16313,14 @@ def _btc_st_watch():
                             "endTime":boundary-1},timeout=12)
                         r.raise_for_status()
                         bars = r.json()
-                        st = _btc_st_signal(bars,boundary)
-                        ma = _btc_st_signal(bars,boundary,True)
+                        bands, ma_bands = [], []
+                        st = _btc_st_signal(bars,boundary,bands=bands)
+                        ma = _btc_st_signal(bars,boundary,True,bands=ma_bands)
                         _,old,side,price = st[-1]
                         _,before,now,_ = ma[-1]
                         import btc_flag_context
-                        btc_flag_context.publish(boundary, side, now)
+                        series = btc_flag_context.build(st,ma,bands,ma_bands)
+                        btc_flag_context.publish(boundary, side, now, series)
                         break
                     except Exception:
                         if host == "api.binance.com":
@@ -16315,7 +16340,7 @@ def _btc_st_watch():
                         with db:
                             db.execute("delete from seen where bar=?",(boundary,))
                         retry = True
-                _btc_st_publish(_btc_st_rows(st,ma))
+                _btc_st_publish(_btc_st_rows(st,ma),metrics=list(series.values())[::-1])
                 if retry:
                     time.sleep(60)
                     continue

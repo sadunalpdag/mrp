@@ -353,13 +353,13 @@ def _sheet(db):
         try:
             sheet = book.worksheet("BULL_PATTERNS_LEARNING")
         except gspread.WorksheetNotFound:
-            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=24)
-        if sheet.col_count < 24:
-            sheet.resize(cols=24)
+            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=42)
+        if sheet.col_count < 42:
+            sheet.resize(cols=42)
         values = [["ID","Coin","Pattern","TF","First UTC","Last UTC","Status",
                    "Position","Lower","Upper","TP 1% target","Paper entry",
                    "TP 8h","TP 24h","Observations","24h closed bars",
-                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"]]
+                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"] + btc_flag_context.HEADERS]
         for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
             r=dict(row); p=json.loads(r["payload"]); latest=p.get("latest",{})
             values.append([r["id"],r["symbol"],r["kind"],r["tf"],
@@ -371,7 +371,8 @@ def _sheet(db):
                 len(p.get("observations",[])),len(p.get("candles_24h",[])),
                 p.get("video_shadow",{}).get("setup_status",""),
                 p.get("video_shadow",{}).get("outcome_24h",{}).get("result",""),p.get("btc_st",""),p.get("btc_ma",""),p.get("btc_direction",""),
-                *[p.get("btc_st_"+tf,"") for tf in ("1h","4h","1d")]])
+                *[p.get("btc_st_"+tf,"") for tf in ("1h","4h","1d")],
+                *(p.get("btc_distance") or [""]*18)])
         sheet.update(range_name="A1",values=values)
         # Preserve existing BULL_WICK_LEARNING history without further writes.
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
@@ -387,7 +388,7 @@ def step():
     db=database()
     try:
         st, ma, btc = btc_flag_context.direction(now)
-        higher = {}
+        higher = {'btc_distance': btc_flag_context.lookup(now)}
         deadline = time.monotonic() + 15
         while True:
             cache = getattr(btc_flag_context, "higher_st", {})
@@ -487,6 +488,10 @@ def step():
                 LOG.warning("Bull patterns scan %s failed: %s",tf,type(exc).__name__)
         followups(db,now)
         video_followups(db)
+        try:
+            btc_flag_context.enrich(db)
+        except Exception:
+            LOG.exception('BTC distance followup failed')
         _sheet(db)
         print("[BULL PATTERN SCAN] cycle finished new=%s" % fresh,flush=True)
         LOG.info("Bull patterns cycle finished new=%s",fresh)
