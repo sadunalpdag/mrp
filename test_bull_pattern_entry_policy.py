@@ -50,7 +50,7 @@ class BullExecutionTests(unittest.TestCase):
             ("near", None, "bull-flag", "15m", 0, None),
             ("forming", 0., "bull-flag", "15m", 0, Decimal(".5")),
             ("broken", .9, "bull-flag", "15m", 0, None),
-            ("near", .9, "bull-pennant", "15m", 0, None),
+            ("near", .9, "bear-pennant", "15m", 0, None),
             ("near", .9, "bull-flag", "1h", 0, None),
             ("near", .9, "bull-flag", "15m", 121, None),
         ]:

@@ -4,6 +4,7 @@ import math
 import re
 from decimal import Decimal
 
+LIVE_BULL_PATTERNS = ("bull-flag", "bull-pennant")
 BULL_REAL_TRADING_ENABLED = 1
 STRATEGY = "BULL_FLAG_15M_V1"
 BULL_1H_REAL_TRADING_ENABLED = 1
@@ -67,7 +68,7 @@ def hourly_candidate(ident, symbol, kind, tf, status, position, observed_at):
 
 
 def hourly_fraction(record, now):
-    if (record.get("pattern") != "bull-flag" or record.get("tf") != "1h"
+    if (record.get("pattern") not in LIVE_BULL_PATTERNS or record.get("tf") != "1h"
             or record.get("initial_status") != "forming"):
         return None
     ident, pos, observed = (record.get("signal_id"), record.get("initial_position"),
@@ -107,7 +108,7 @@ def _formation_fraction(record, now):
         return morning_fraction(record, now)
     if not isinstance(record, dict) or record.get("strategy") != STRATEGY:
         return None
-    if record.get("pattern") != "bull-flag" or record.get("tf") != "15m":
+    if record.get("pattern") not in LIVE_BULL_PATTERNS or record.get("tf") != "15m":
         return None
     ident = record.get("signal_id")
     if not isinstance(ident, str) or not re.fullmatch(r"bull:[0-9a-f]{32}", ident):

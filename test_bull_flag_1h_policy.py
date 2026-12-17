@@ -18,7 +18,7 @@ class HourlyBullPolicyTests(unittest.TestCase):
                               (None,None),(float("nan"),None),(True,None)]:
             with self.subTest(pos=pos):
                 self.assertEqual(policy.fraction(dict(self.record, initial_position=pos), self.now), expected)
-        for changes in ({"tf":"15m"},{"pattern":"bull-pennant"},{"initial_status":"near"},
+        for changes in ({"tf":"15m"},{"pattern":"bear-pennant"},{"initial_status":"near"},
                         {"initial_status":"broken"},{"created_at":self.now-121},{"symbol":"INVALID"}):
             self.assertIsNone(policy.fraction(dict(self.record, **changes), self.now))
 
