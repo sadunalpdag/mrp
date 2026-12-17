@@ -6,6 +6,12 @@ _snapshot = None
 def publish(boundary, st, ma, series=None):
     global _snapshot
     _snapshot = (boundary, st, ma, series or {})
+    # Independent, optional paper research: never block the existing BTC feed.
+    try:
+        import btc_st_ai_prediction
+        btc_st_ai_prediction.start()
+    except Exception as exc:
+        print('[BTC AI TREND] START_ERROR', type(exc).__name__, flush=True)
 
 def direction(ms):
     boundary = ms // 900000 * 900000

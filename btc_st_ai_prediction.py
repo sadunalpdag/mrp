@@ -1,0 +1,353 @@
+"""BTC ST research only. No broker, order, or exchange API calls."""
+import os
+import time
+import json
+import math
+import hashlib
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from io import BytesIO
+
+STEP = 900000
+HORIZONS = (1, 4)
+TARGETS = ("st", "ma", "price")
+VERSION = "btc-st-v1"
+PREFIX = "btc-ai-trend-prediction/v1"
+_lock = threading.Lock()
+_started = False
+
+def log(*args):
+    print("[BTC AI TREND]", *args, flush=True)
+
+def dump(v):
+    return json.dumps(v, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+def num(v):
+    try:
+        n = float(v)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError):
+        return None
+
+def features(snap):
+    t, st, ma, series = snap
+    row = series[t]
+    if st not in ("BUY", "SELL") or ma not in ("BUY", "SELL"):
+        raise ValueError("bad direction")
+    price = num(row[17])
+    if not price or price <= 0:
+        raise ValueError("bad price")
+    out = {"st": st, "ma": ma, "price": price}
+    for name, offset in (("st", 0), ("ma", 8)):
+        for field, index in (("distance", 0), ("atr", 1), ("speed", 2), ("threshold", 4)):
+            out[name+"_"+field] = num(row[offset+index])
+        out[name+"_trend"] = row[offset+3]
+    if any(out[k] is None for k in ("st_distance", "ma_distance", "st_atr", "ma_atr")):
+        raise ValueError("missing distance")
+    # Only closed-candle contemporaneous values. Never include forward-result fields.
+    out["history"] = [
+        {"t": k, "price": num(v[17]), "st_distance": num(v[0]),
+         "st_atr": num(v[1]), "st_speed": num(v[2]), "ma_distance": num(v[8]),
+         "ma_atr": num(v[9]), "ma_speed": num(v[10])}
+        for k, v in sorted(series.items()) if k <= t
+    ][-20:]
+    return out
+
+def day(t):
+    return datetime.fromtimestamp(t/1000, timezone.utc).strftime("%Y-%m-%d")
+
+def init(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS obs (t INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS attempts (t INTEGER PRIMARY KEY, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS predictions (
+      t INTEGER NOT NULL, h INTEGER NOT NULL, target TEXT NOT NULL,
+      baseline REAL NOT NULL, stat REAL NOT NULL, ai REAL, hybrid REAL NOT NULL,
+      weight REAL NOT NULL, model TEXT, version TEXT NOT NULL, actual INTEGER,
+      evaluated_at INTEGER, PRIMARY KEY(t,h,target));
+    CREATE TABLE IF NOT EXISTS dirty (d TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY);
+    """)
+
+def mark(db, t):
+    db.execute("INSERT OR IGNORE INTO dirty VALUES (?)", (day(t),))
+
+def resolve(db, t, f):
+    for h in HORIZONS:
+        old_t = t-h*STEP
+        old = db.execute("SELECT payload FROM obs WHERE t=?", (old_t,)).fetchone()
+        if not old:
+            continue
+        start = json.loads(old[0])
+        values = {"st": int(f["st"]=="BUY"), "ma": int(f["ma"]=="BUY"),
+                  "price": int(f["price"]>start["price"])}
+        for k, v in values.items():
+            # Exclude exact-flat prices from binary direction scoring.
+            if k == "price" and f["price"] == start["price"]:
+                continue
+            if db.execute("UPDATE predictions SET actual=?, evaluated_at=? WHERE t=? AND h=? AND target=? AND actual IS NULL",
+                          (v,t,old_t,h,k)).rowcount:
+                mark(db, old_t)
+
+def bucket(f, target):
+    if target == "price":
+        return (f["st"], f["ma"])
+    d = f[target+"_distance"]
+    return (f[target], 0 if d<.3 else 1 if d<.6 else 2 if d<1 else 3 if d<2 else 4)
+
+def training(db, t, h, target):
+    return db.execute("""SELECT o.payload,p.actual,p.stat,p.ai,p.baseline,p.hybrid
+       FROM predictions p JOIN obs o ON p.t=o.t
+       WHERE p.h=? AND p.target=? AND p.actual IS NOT NULL AND p.evaluated_at<=?
+       AND p.t<? ORDER BY p.t DESC LIMIT 2000""", (h,target,t,t)).fetchall()
+
+def stat_model(f, target, samples):
+    baseline = .5 if target=="price" else float(f[target]=="BUY")
+    # Smoothed empirical probability, with persistence prior and state/distance buckets.
+    prior = .5 if target=="price" else (.95 if baseline else .05)
+    broad = [(json.loads(x[0]), x[1]) for x in samples]
+    same = [y for x,y in broad if (x["st"],x["ma"])==(f["st"],f["ma"])] if target=="price" else [y for x,y in broad if x[target]==f[target]]
+    prior = (sum(same)+20*prior)/(len(same)+20)
+    group = [y for x,y in broad if bucket(x,target)==bucket(f,target)]
+    p = (sum(group)+10*prior)/(len(group)+10)
+    if target != "price":
+        speed=f.get(target+"_speed")
+        atr=f.get(target+"_atr")
+        if speed is not None and atr is not None:
+            matched=[y for x,y in broad if bucket(x,target)==bucket(f,target)
+                     and x.get(target+"_speed") is not None and x.get(target+"_atr") is not None
+                     and (x[target+"_speed"]>0)==(speed>0)
+                     and (x[target+"_atr"]<1)==(atr<1)]
+            p=(sum(matched)+20*p)/(len(matched)+20)
+    return baseline, p, len(group)
+
+def scores(samples):
+    paired = [x for x in samples if x[3] is not None][:500]
+    if not paired:
+        return {"n":0, "weight":0.5}
+    n = len(paired)
+    losses = {name: sum((x[i]-x[1])**2 for x in paired)/n
+              for name,i in (("stat",2),("ai",3),("baseline",4),("hybrid",5))}
+    # Do not change the initial weight based on tiny samples.
+    w = 0.5 if n<30 else min(.8,max(.2,(losses["stat"]+.02)/(losses["stat"]+losses["ai"]+.04)))
+    return dict(losses,n=n,weight=w)
+
+def ask_gemini(f, stats):
+    from google import genai
+    from google.genai import types
+    key = os.getenv("GEMINI_API_KEY","").strip()
+    if not key:
+        raise RuntimeError("missing Gemini key")
+    model = os.getenv("BTC_ST_GEMINI_MODEL",os.getenv("BTC_SCALP_GEMINI_MODEL","gemini-2.5-flash")).strip()
+    fields = [f"{h}_{k}" for h in HORIZONS for k in TARGETS]
+    prompt = (
+        "You are a probabilistic BTC spot trend research model, not an order executor. "
+        "Forecast probabilities of BUY (st and ma) or price strictly above current close (price) "
+        "at +15 min (1) and +60 min (4), using only supplied closed candles and matured aggregate scores. "
+        "Return JSON object with exactly these six numeric probabilities from 0 to 1: "
+        + ",".join(fields) + ". Do not claim certainty. Data: " + dump(f) +
+        " Historical model summary: " + dump(stats))
+    client = genai.Client(api_key=key,http_options=types.HttpOptions(timeout=20000))
+    try:
+        response = client.models.generate_content(model=model,contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.1,response_mime_type="application/json",
+                                               max_output_tokens=512))
+        usage=getattr(response,"usage_metadata",None)
+        if usage:
+            log("GEMINI_USAGE",model,"input",getattr(usage,"prompt_token_count",None),
+                "output",getattr(usage,"candidates_token_count",None),
+                "total",getattr(usage,"total_token_count",None))
+        obj = json.loads(response.text)
+        if not isinstance(obj,dict) or set(obj)!=set(fields):
+            raise ValueError("unexpected response keys")
+        for k in fields:
+            if isinstance(obj[k],bool) or not isinstance(obj[k],(int,float)) or not math.isfinite(obj[k]) or not 0<=obj[k]<=1:
+                raise ValueError("invalid probability")
+        return obj, model
+    finally:
+        client.close()
+
+def predict(db, t, f):
+    if db.execute("SELECT 1 FROM predictions WHERE t=?",(t,)).fetchone():
+        return
+    now = int(time.time()*1000)
+    if now<t or now-t>180000:
+        return
+    summaries = {}
+    for h in HORIZONS:
+        for k in TARGETS:
+            s = training(db,t,h,k)
+            base,p,n = stat_model(f,k,s)
+            summaries[f"{h}_{k}"] = dict(baseline=base,stat=p,group_n=n,**scores(s))
+    ai, model = {}, None
+    # Persist claim before request: no duplicate billing after process restart.
+    with db:
+        used = db.execute("SELECT count(*) FROM attempts WHERE t>=? AND t<?",
+                          (t//86400000*86400000,(t//86400000+1)*86400000)).fetchone()[0]
+        limit = max(0,min(96,int(os.getenv("BTC_ST_GEMINI_DAILY_LIMIT","96"))))
+        claimed = used<limit and db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?)",(t,now)).rowcount
+    if claimed:
+        try:
+            ai,model = ask_gemini(f,summaries)
+        except Exception as exc:
+            log("GEMINI_FALLBACK",type(exc).__name__)
+    if int(time.time()*1000)>=t+STEP:
+        log('LATE_FORECAST_DISCARDED',t)
+        return
+    with db:
+        for h in HORIZONS:
+            for k in TARGETS:
+                name = f"{h}_{k}"
+                s = summaries[name]
+                a = ai.get(name)
+                w = s["weight"] if a is not None else 0.
+                hybrid = (1-w)*s["stat"] + w*a if a is not None else s["stat"]
+                db.execute("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
+                           (t,h,k,s["baseline"],s["stat"],a,hybrid,w,model,VERSION))
+        mark(db,t)
+    log("FORECAST",t,"gemini",bool(ai),"p_buy_or_up",{
+        k: round((1-v["weight"])*v["stat"]+v["weight"]*ai[k],3) if k in ai else round(v["stat"],3)
+        for k,v in summaries.items()})
+
+def storage():
+    import boto3
+    from botocore.config import Config
+    from crash_report_storage import R2_ENV_NAMES,r2_configured
+    if not r2_configured():
+        raise RuntimeError("R2_NOT_CONFIGURED")
+    account,bucket_name,access,secret = [os.environ[n].strip() for n in R2_ENV_NAMES]
+    return boto3.client("s3",endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+       aws_access_key_id=access,aws_secret_access_key=secret,region_name="auto",
+       config=Config(connect_timeout=5,read_timeout=20,retries={"max_attempts":2})),bucket_name
+
+def restore(db, client, bucket_name):
+    """Recover last 30 days when local disk is empty; fail closed on storage errors."""
+    import pyarrow.parquet as pq
+    from datetime import timedelta
+    today = datetime.now(timezone.utc).date()
+    for delta in range(29,-1,-1):
+        d = (today-timedelta(days=delta)).isoformat()
+        key = f"{PREFIX}/daily/{d[:4]}/{d[5:7]}/{d}.parquet"
+        try:
+            obj = client.get_object(Bucket=bucket_name,Key=key)
+        except client.exceptions.ClientError as exc:
+            if str(exc.response.get("Error",{}).get("Code")) in ("NoSuchKey","404","NotFound"):
+                continue
+            raise
+        if obj.get("ContentLength",0)>8*1024*1024:
+            raise ValueError("oversize archive")
+        raw=obj["Body"].read(8*1024*1024+1)
+        if len(raw)>8*1024*1024:
+            raise ValueError("oversize archive")
+        expected=obj.get("Metadata",{}).get("sha256")
+        if not expected or hashlib.sha256(raw).hexdigest()!=expected:
+            raise ValueError("archive checksum mismatch")
+        rows=pq.read_table(BytesIO(raw)).to_pylist()
+        with db:
+            for r in rows:
+                t=int(r["timestamp_ms"])
+                f={k:r[k] for k in ("st","ma","price","st_distance","st_atr","st_speed","st_threshold","st_trend",
+                                      "ma_distance","ma_atr","ma_speed","ma_threshold","ma_trend")}
+                f["history"]=json.loads(r["history_json"])
+                db.execute("INSERT OR IGNORE INTO obs VALUES (?,?)",(t,dump(f)))
+                if r["target"] is not None:
+                    db.execute("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (t,r["horizon_bars"],r["target"],r["baseline_probability"],r["stat_probability"],
+                         r["gemini_probability"],r["hybrid_probability"],r["gemini_weight"],
+                         r["gemini_model"],r["version"],r["actual"],r["evaluated_at_ms"]))
+                    db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?)",(t,t))
+    log("RESTORE",db.execute("SELECT count(*) FROM obs").fetchone()[0])
+
+def archive(db, client, bucket_name):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    for (d,) in db.execute("SELECT d FROM dirty ORDER BY d LIMIT 2").fetchall():
+        start=int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp()*1000)
+        items=db.execute("SELECT t,payload FROM obs WHERE t>=? AND t<? ORDER BY t",(start,start+86400000)).fetchall()
+        if not items:
+            continue
+        rows=[]
+        for t, raw in items:
+            f=json.loads(raw)
+            history=f.pop("history")
+            base=dict(timestamp_ms=t,**f,history_json=dump(history))
+            ps=db.execute("SELECT h,target,baseline,stat,ai,hybrid,weight,model,version,actual,evaluated_at FROM predictions WHERE t=? ORDER BY h,target",(t,)).fetchall()
+            if not ps:
+                ps=[(None,)*11]
+            for p in ps:
+                rows.append(dict(base,**dict(zip(("horizon_bars","target","baseline_probability","stat_probability","gemini_probability","hybrid_probability","gemini_weight","gemini_model","version","actual","evaluated_at_ms"),p))))
+        schema=pa.schema([
+            ("timestamp_ms",pa.int64()),("st",pa.string()),("ma",pa.string()),("price",pa.float64()),
+            ("st_distance",pa.float64()),("st_atr",pa.float64()),("st_speed",pa.float64()),("st_threshold",pa.float64()),("st_trend",pa.string()),
+            ("ma_distance",pa.float64()),("ma_atr",pa.float64()),("ma_speed",pa.float64()),("ma_threshold",pa.float64()),("ma_trend",pa.string()),
+            ("history_json",pa.string()),("horizon_bars",pa.int64()),("target",pa.string()),
+            ("baseline_probability",pa.float64()),("stat_probability",pa.float64()),("gemini_probability",pa.float64()),
+            ("hybrid_probability",pa.float64()),("gemini_weight",pa.float64()),("gemini_model",pa.string()),
+            ("version",pa.string()),("actual",pa.int64()),("evaluated_at_ms",pa.int64())])
+        table=pa.Table.from_pylist(rows,schema=schema)
+        buf=BytesIO()
+        pq.write_table(table,buf,compression="zstd")
+        data=buf.getvalue()
+        sha=hashlib.sha256(data).hexdigest()
+        key=f"{PREFIX}/daily/{d[:4]}/{d[5:7]}/{d}.parquet"
+        client.put_object(Bucket=bucket_name,Key=key,Body=data,
+                          ContentType="application/vnd.apache.parquet",Metadata={"sha256":sha})
+        remote=client.head_object(Bucket=bucket_name,Key=key)
+        if remote["ContentLength"]!=len(data) or remote.get("Metadata",{}).get("sha256")!=sha:
+            raise ValueError("archive verification failed")
+        with db:
+            db.execute("DELETE FROM dirty WHERE d=?",(d,))
+        log("ARCHIVED",key,len(rows),len(data))
+
+def run():
+    import btc_flag_context
+    root=Path(os.getenv("DATA_DIR") or "/data")
+    root.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(str(root/"btc_st_ai_prediction.sqlite3"),timeout=15)
+    init(db)
+    client=bucket_name=None
+    recovered=bool(db.execute("SELECT 1 FROM meta WHERE key=\'restored\'").fetchone())
+    last=None
+    log("START paper-only; no orders")
+    try:
+        while True:
+            try:
+                if not recovered:
+                    client,bucket_name=storage()
+                    restore(db,client,bucket_name)
+                    with db:
+                        db.execute("INSERT OR IGNORE INTO meta VALUES ('restored')")
+                    recovered=True
+                snap=btc_flag_context._snapshot
+                if snap and snap[0]!=last:
+                    t=snap[0]
+                    f=features(snap)
+                    with db:
+                        db.execute("INSERT OR IGNORE INTO obs VALUES (?,?)",(t,dump(f)))
+                        mark(db,t)
+                        resolve(db,t,f)
+                    predict(db,t,f)
+                    last=t
+                if db.execute("SELECT 1 FROM dirty LIMIT 1").fetchone():
+                    if client is None:
+                        client,bucket_name=storage()
+                    archive(db,client,bucket_name)
+            except Exception as exc:
+                log("RETRY",type(exc).__name__)
+                time.sleep(60)
+            time.sleep(10)
+    finally:
+        db.close()
+
+def start():
+    global _started
+    if os.getenv("BTC_ST_AI_PREDICTION_ENABLED","0")!="1":
+        return False
+    with _lock:
+        if _started:
+            return True
+        threading.Thread(target=run,daemon=True,name="btc-st-ai-prediction").start()
+        _started=True
+    return True
