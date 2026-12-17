@@ -15965,6 +15965,12 @@ def main():
             raise ValueError("Invalid persisted REST cooldown")
         _crash_cooldown_until = until
     _crash_start_services()
+    # Temporary, non-trading R2 research archive pilot.
+    try:
+        from r2_parquet_pilot import start as _start_r2_parquet_pilot
+        _start_r2_parquet_pilot(DATA_DIR)
+    except Exception as exc:
+        log("[R2 PARQUET PILOT] startup disabled: " + type(exc).__name__)
     # Separate CB2 real executor. NO modification to Crash Bounce entry/TP logic.
     # Starts only with explicit opt-in. Holds its own ledger, lock and order IDs.
     _cb2_real_dir = os.path.join(
