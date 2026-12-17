@@ -1,0 +1,22 @@
+name: Crash BTC ST15 gate tests
+on:
+  push:
+    branches: [crash-bounce-btc-st15-gate]
+  pull_request:
+    paths:
+      - 'crash_night.py'
+      - 'test_crash_btc_st15_gate.py'
+      - '.github/workflows/crash-btc-st15-tests.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install requests
+      - run: python -m py_compile crash_night.py
+      - run: python -m unittest -v test_crash_btc_st15_gate

@@ -34,6 +34,25 @@ TERMINAL_PHASES = ('DONE', 'NO_FILL', 'CLOSED_EXTERNALLY',
                    'ENTRY_NOT_FOUND_FLAT')
 
 
+def crash_entry_gate(record, now):
+    """Crash V2 only, opt-in and fail closed on the latest closed BTC 15m bar."""
+    if record.get("strategy") is not None:
+        return "CRASH_STRATEGY_UNKNOWN"
+    if os.getenv("CRASH_BOUNCE_REAL_ST15_ENABLED", "0") != "1":
+        return "CRASH_PAPER_ONLY"
+    try:
+        import btc_flag_context
+        snap = btc_flag_context._snapshot
+        boundary = int(now // 900) * 900000
+        if not snap or snap[0] != boundary:
+            return "CRASH_BTC_ST15_DATA_MISSING"
+        if snap[1:3] != ("BUY", "BUY"):
+            return "CRASH_BTC_ST15_NOT_DOUBLE_BUY"
+    except Exception:
+        return "CRASH_BTC_ST15_DATA_MISSING"
+    return None
+
+
 def night(now):
     hour = datetime.fromtimestamp(now, ZONE).hour
     return hour >= 20 or hour < 8
@@ -1592,12 +1611,14 @@ class NightExecutor:
 
     def submit(self, record, observed_at):
         symbol = record.get('symbol', 'UNKNOWN')
-        # Crash Bounce remains paper-only; Bull formation entries are unaffected.
+        # Crash-only gate; Bull formation entries are unaffected.
         if record.get('strategy') not in (
                 bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY,
                 bull_entry.BULL_1H_STRATEGY):
-            self.log(f'[CRASH PAPER ONLY] {symbol}; new real BUY disabled')
-            return False
+            reason = crash_entry_gate(record, self.clock())
+            if reason:
+                self.entry_skip(symbol, reason)
+                return False
         if self.profit_lock.entries_blocked():
             self.entry_skip(symbol, 'PROFIT_TARGET_LOCK')
             return False
@@ -1638,8 +1659,9 @@ class NightExecutor:
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
         is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY)
+        crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
-            'CRASH_PAPER_ONLY' if not is_bull else
+            crash_gate if crash_gate else
             'PROFIT_TARGET_LOCK' if self.profit_lock.entries_blocked() else
             'PROFIT_CLOSING_SYMBOL' if symbol in self.profit_lock.closing_symbols() else
             'AUTO_OFF' if not self.enabled.is_set() else
@@ -1762,7 +1784,11 @@ class NightExecutor:
             return
         # Network preflight can take seconds. Recheck window and freshness.
         now = self.clock()
-        if ((not is_bull) or not self.enabled.is_set() or not 0 <= now-observed_at <= 120
+        crash_gate = None if is_bull else crash_entry_gate(record, now)
+        if crash_gate:
+            self.entry_skip(symbol, crash_gate)
+            return
+        if (not self.enabled.is_set() or not 0 <= now-observed_at <= 120
                 or (isinstance(record.get('created_at'), (int, float))
                     and not 0 <= now-record['created_at'] <= 120)
                 or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, now) != fraction))
@@ -1795,10 +1821,19 @@ class NightExecutor:
                  f'target_usdt={target_usdt}; tp_pct={tp_pct}; tp_price={p["tp"]}; '
                  f'quantity={p["quantity"]}; '
                  f'estimated_notional_usdt={order["risk_effective_notional_usdt"]}')
-        if ((not is_bull) or self.profit_lock.entries_blocked() or not self.enabled.is_set()
-                or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))):
+        final_now = self.clock()
+        crash_gate = None if is_bull else crash_entry_gate(record, final_now)
+        if (crash_gate or self.profit_lock.entries_blocked() or not self.enabled.is_set()
+                or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))
+                or (not is_bull and (not 0 <= final_now-observed_at <= 120
+                    or (isinstance(record.get('created_at'), (int, float))
+                        and not 0 <= final_now-record['created_at'] <= 120)
+                    or entry_block_reason(record) is not None or position_fraction(record) != fraction))):
             order['phase'] = 'NO_FILL'
+            order['entry_never_sent'] = True
             self.save()
+            if not is_bull:
+                self.entry_skip(symbol, crash_gate or 'PRECHECK_CHANGED')
             return
         try:
             self.broker.buy(symbol, p, order['entry_id'])
