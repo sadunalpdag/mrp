@@ -25,6 +25,9 @@ def prefixes(now):
                      "coinbeacon-ai-learning"):
             result.add(f"{root}/daily/{month}/")
         result.add("btc-direction/" + day.strftime("%Y/%m/%d/"))
+        result.add("bull-bounce/" + day.strftime("%Y/%m/%d/"))
+        for root in ("bull-flag-paper", "bull-patterns-learning"):
+            result.add(f"{root}/{day.strftime('%Y-%m')}/")
     return sorted(result)
 
 def run(data_dir):
