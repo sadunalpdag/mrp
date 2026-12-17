@@ -132,7 +132,7 @@ def scores(samples):
               for name,i in (("stat",2),("ai",3),("baseline",4),("hybrid",5))}
     # Do not change the initial weight based on tiny samples.
     w = 0.5 if n<30 else min(.8,max(.2,(losses["stat"]+.02)/(losses["stat"]+losses["ai"]+.04)))
-    return dict(losses,n=n,weight=w)
+    return dict(brier_losses=losses,n=n,weight=w)
 
 def ask_gemini(f, stats):
     from google import genai
