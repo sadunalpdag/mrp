@@ -167,7 +167,14 @@ def ask_gemini(f, stats):
                 raise ValueError("invalid probability")
         return obj, model
     finally:
-        client.close()
+        # Older google-genai releases have no public close() method.
+        # Cleanup must never override a successfully validated forecast.
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as exc:
+                log("GEMINI_CLOSE_WARNING", type(exc).__name__)
 
 def predict(db, t, f):
     if db.execute("SELECT 1 FROM predictions WHERE t=?",(t,)).fetchone():
@@ -301,6 +308,129 @@ def archive(db, client, bucket_name):
             db.execute("DELETE FROM dirty WHERE d=?",(d,))
         log("ARCHIVED",key,len(rows),len(data))
 
+# Sheets is a bounded, read-only research view; R2 retains the full archive.
+REPORT_TITLE = "BTC AI Prediction"
+REPORT_HEADER = ["UTC", "Horizon min", "Target", "Current ST", "Current ST-MA",
+                 "BTC close", "ST distance", "ST-MA distance", "Stat p", "Gemini p",
+                 "Hybrid p", "Gemini weight", "Actual", "Stat result", "Gemini result",
+                 "Hybrid result", "Gemini model", "Evaluated UTC", "Stat accuracy 7d",
+                 "Gemini accuracy 7d", "Hybrid accuracy 7d", "Stat N", "Gemini N", "Hybrid N"]
+
+def stamp(t):
+    return datetime.fromtimestamp(t/1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+def outcome(p, actual):
+    if p is None or actual is None or p == .5:
+        return ""
+    return "DOGRU" if int(p>.5)==actual else "YANLIS"
+
+def report_data(db, t):
+    records = db.execute("""SELECT p.t,p.h,p.target,o.payload,p.stat,p.ai,p.hybrid,
+        p.weight,p.actual,p.model,p.evaluated_at FROM predictions p JOIN obs o ON p.t=o.t
+        WHERE p.t>? AND p.t<=? ORDER BY p.t DESC,p.h,p.target""",
+        (t-7*86400000,t)).fetchall()
+    summary = {}
+    for _,h,k,_,stat,ai,hybrid,_,actual,_,_ in records:
+        cells = summary.setdefault((h,k), [[0,0],[0,0],[0,0]])
+        # Compare all three on the same resolved Gemini-available sample.
+        if actual is None or ai is None:
+            continue
+        for cell,p in zip(cells,(stat,ai,hybrid)):
+            result=outcome(p,actual)
+            if result:
+                cell[0]+=int(result=="DOGRU")
+                cell[1]+=1
+    rows=[REPORT_HEADER]
+    for ts,h,k,payload,stat,ai,hybrid,w,actual,model,evaluated in records:
+        f=json.loads(payload)
+        cells=summary[(h,k)]
+        probs=[round(p,4) if p is not None else "" for p in (stat,ai,hybrid)]
+        label="" if actual is None else (("UP" if actual else "DOWN") if k=="price" else ("BUY" if actual else "SELL"))
+        rows.append([stamp(ts),h*15,k,f["st"],f["ma"],f["price"],f["st_distance"],f["ma_distance"],
+                     *probs,round(w,4),label,*[outcome(p,actual) for p in (stat,ai,hybrid)],
+                     model or "",stamp(evaluated) if evaluated is not None else "",
+                     *[round(100*a/n,2) if n else "" for a,n in cells],*[n for _,n in cells]])
+    return rows,summary
+
+def publish_sheet(rows):
+    from __main__ import _get_gspread_client, GOOGLE_SHEETS_ID
+    from gspread.exceptions import WorksheetNotFound
+    client=_get_gspread_client()
+    if hasattr(client,"set_timeout"):
+        client.set_timeout(15)
+    book=client.open_by_key(GOOGLE_SHEETS_ID)
+    try:
+        tab=book.worksheet(REPORT_TITLE)
+    except WorksheetNotFound:
+        tab=book.add_worksheet(title=REPORT_TITLE,rows=max(1000,len(rows)),cols=len(REPORT_HEADER))
+        tab.freeze(rows=1)
+    header=tab.row_values(1)
+    if header and header!=REPORT_HEADER:
+        raise ValueError("unexpected prediction sheet header")
+    if not header and tab.get("A2:A20"):
+        raise ValueError("unexpected existing sheet data")
+    if tab.row_count<len(rows):
+        tab.resize(rows=len(rows)+100)
+    if tab.col_count<len(REPORT_HEADER):
+        tab.resize(cols=len(REPORT_HEADER))
+    # Fixed schema A:X; remove stale rows after a bounded-window refresh.
+    tab.update(range_name=f"A1:X{len(rows)}",values=rows,raw=True)
+    if len(rows)<tab.row_count:
+        tab.batch_clear([f"A{len(rows)+1}:X{tab.row_count}"])
+    log("SHEETS_OK",len(rows)-1)
+
+def send_report(db,key,message):
+    # At most once per persistent local DB. Mark before send to avoid duplicates
+    # when delivery is ambiguous; never retry a possibly delivered notification.
+    token=os.getenv("BOT_TOKEN","").strip()
+    chat=os.getenv("CHAT_ID","").strip()
+    if not token or not chat:
+        log("TELEGRAM_NOT_CONFIGURED")
+        return
+    with db:
+        if not db.execute("INSERT OR IGNORE INTO meta VALUES (?)",(key,)).rowcount:
+            return
+    try:
+        import requests
+        response=requests.post("https://api.telegram.org/bot"+token+"/sendMessage",
+                               data={"chat_id":chat,"text":message},timeout=12)
+        response.raise_for_status()
+        if not response.json().get("ok"):
+            raise RuntimeError("telegram rejected")
+        log("TELEGRAM_OK",key)
+    except Exception as exc:
+        log("TELEGRAM_ERROR",type(exc).__name__)
+
+def publish_telegram(db,t,summary):
+    # Only fresh predictions. A 70% opposite-direction probability is an alert,
+    # not a trading instruction; notify only on entry into that state.
+    if not 0<=int(time.time()*1000)-t<=180000:
+        return
+    rows=db.execute("""SELECT p.h,p.target,p.hybrid,o.payload FROM predictions p
+       JOIN obs o ON o.t=p.t WHERE p.t=? AND p.target IN ('st','ma')""",(t,)).fetchall()
+    prev=db.execute("SELECT max(t) FROM predictions WHERE t<?",(t,)).fetchone()[0]
+    previous={}
+    if prev==t-STEP:
+        for h,k,p,raw in db.execute("""SELECT p.h,p.target,p.hybrid,o.payload FROM predictions p
+                JOIN obs o ON p.t=o.t WHERE p.t=? AND p.target IN ('st','ma')""",(prev,)):
+            previous[(h,k)]=(p,json.loads(raw)[k])
+    alerts=[]
+    for h,k,p,raw in rows:
+        current=json.loads(raw)[k]
+        direction="SELL" if current=="BUY" and p<=.30 else ("BUY" if current=="SELL" and p>=.70 else "")
+        old=previous.get((h,k))
+        old_direction=("SELL" if old[1]=="BUY" and old[0]<=.30 else ("BUY" if old[1]=="SELL" and old[0]>=.70 else "")) if old else ""
+        if direction and direction!=old_direction:
+            alerts.append(f"{h*15}dk {k.upper()}: {direction} olasiligi %{100*(p if direction=='BUY' else 1-p):.1f}")
+    if alerts:
+        send_report(db,f"tg-flip:{t}","BTC AI Prediction | SANAL\\n".replace("\\n","\n")+"\n".join(alerts))
+    if rows and t%(4*3600000)==0:
+        lines=["BTC AI Prediction | 4 saatlik rapor (son 7 gun, ortak ornek)"]
+        for (h,k),cells in sorted(summary.items()):
+            vals=["%s %s (n=%d)"%(name,("%%%0.1f"%(100*a/n)) if n else "-",n) for name,(a,n) in zip(("Stat","Gemini","Hibrit"),cells)]
+            lines.append(f"{h*15}dk {k}: "+" | ".join(vals))
+        send_report(db,f"tg-summary:{t}","\n".join(lines))
+
 def run():
     import btc_flag_context
     root=Path(os.getenv("DATA_DIR") or "/data")
@@ -310,6 +440,8 @@ def run():
     client=bucket_name=None
     recovered=bool(db.execute("SELECT 1 FROM meta WHERE key=\'restored\'").fetchone())
     last=None
+    sheet_last=None
+    report_retry=0
     log("START paper-only; no orders")
     try:
         while True:
@@ -334,6 +466,17 @@ def run():
                     if client is None:
                         client,bucket_name=storage()
                     archive(db,client,bucket_name)
+                if last is not None and last!=sheet_last and time.monotonic()>=report_retry:
+                    report_retry=time.monotonic()+60
+                    try:
+                        rows,summary=report_data(db,last)
+                        if os.getenv("BTC_ST_AI_TELEGRAM_ENABLED","1")=="1":
+                            publish_telegram(db,last,summary)
+                        if os.getenv("BTC_ST_AI_SHEETS_ENABLED","1")=="1":
+                            publish_sheet(rows)
+                        sheet_last=last
+                    except Exception as exc:
+                        log("REPORT_RETRY",type(exc).__name__)
             except Exception as exc:
                 log("RETRY",type(exc).__name__)
                 time.sleep(60)
