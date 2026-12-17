@@ -112,6 +112,15 @@ def stat_model(f, target, samples):
     prior = (sum(same)+20*prior)/(len(same)+20)
     group = [y for x,y in broad if bucket(x,target)==bucket(f,target)]
     p = (sum(group)+10*prior)/(len(group)+10)
+    if target != "price":
+        speed=f.get(target+"_speed")
+        atr=f.get(target+"_atr")
+        if speed is not None and atr is not None:
+            matched=[y for x,y in broad if bucket(x,target)==bucket(f,target)
+                     and x.get(target+"_speed") is not None and x.get(target+"_atr") is not None
+                     and (x[target+"_speed"]>0)==(speed>0)
+                     and (x[target+"_atr"]<1)==(atr<1)]
+            p=(sum(matched)+20*p)/(len(matched)+20)
     return baseline, p, len(group)
 
 def scores(samples):
@@ -145,6 +154,11 @@ def ask_gemini(f, stats):
         response = client.models.generate_content(model=model,contents=prompt,
             config=types.GenerateContentConfig(temperature=0.1,response_mime_type="application/json",
                                                max_output_tokens=512))
+        usage=getattr(response,"usage_metadata",None)
+        if usage:
+            log("GEMINI_USAGE",model,"input",getattr(usage,"prompt_token_count",None),
+                "output",getattr(usage,"candidates_token_count",None),
+                "total",getattr(usage,"total_token_count",None))
         obj = json.loads(response.text)
         if not isinstance(obj,dict) or set(obj)!=set(fields):
             raise ValueError("unexpected response keys")
