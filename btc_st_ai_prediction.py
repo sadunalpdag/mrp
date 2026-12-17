@@ -68,6 +68,7 @@ def init(db):
       weight REAL NOT NULL, model TEXT, version TEXT NOT NULL, actual INTEGER,
       evaluated_at INTEGER, PRIMARY KEY(t,h,target));
     CREATE TABLE IF NOT EXISTS dirty (d TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY);
     """)
 
 def mark(db, t):
@@ -178,6 +179,9 @@ def predict(db, t, f):
             ai,model = ask_gemini(f,summaries)
         except Exception as exc:
             log("GEMINI_FALLBACK",type(exc).__name__)
+    if int(time.time()*1000)>=t+STEP:
+        log('LATE_FORECAST_DISCARDED',t)
+        return
     with db:
         for h in HORIZONS:
             for k in TARGETS:
@@ -204,6 +208,44 @@ def storage():
        aws_access_key_id=access,aws_secret_access_key=secret,region_name="auto",
        config=Config(connect_timeout=5,read_timeout=20,retries={"max_attempts":2})),bucket_name
 
+def restore(db, client, bucket_name):
+    """Recover last 30 days when local disk is empty; fail closed on storage errors."""
+    import pyarrow.parquet as pq
+    from datetime import timedelta
+    today = datetime.now(timezone.utc).date()
+    for delta in range(29,-1,-1):
+        d = (today-timedelta(days=delta)).isoformat()
+        key = f"{PREFIX}/daily/{d[:4]}/{d[5:7]}/{d}.parquet"
+        try:
+            obj = client.get_object(Bucket=bucket_name,Key=key)
+        except client.exceptions.ClientError as exc:
+            if str(exc.response.get("Error",{}).get("Code")) in ("NoSuchKey","404","NotFound"):
+                continue
+            raise
+        if obj.get("ContentLength",0)>8*1024*1024:
+            raise ValueError("oversize archive")
+        raw=obj["Body"].read(8*1024*1024+1)
+        if len(raw)>8*1024*1024:
+            raise ValueError("oversize archive")
+        expected=obj.get("Metadata",{}).get("sha256")
+        if not expected or hashlib.sha256(raw).hexdigest()!=expected:
+            raise ValueError("archive checksum mismatch")
+        rows=pq.read_table(BytesIO(raw)).to_pylist()
+        with db:
+            for r in rows:
+                t=int(r["timestamp_ms"])
+                f={k:r[k] for k in ("st","ma","price","st_distance","st_atr","st_speed","st_threshold","st_trend",
+                                      "ma_distance","ma_atr","ma_speed","ma_threshold","ma_trend")}
+                f["history"]=json.loads(r["history_json"])
+                db.execute("INSERT OR IGNORE INTO obs VALUES (?,?)",(t,dump(f)))
+                if r["target"] is not None:
+                    db.execute("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (t,r["horizon_bars"],r["target"],r["baseline_probability"],r["stat_probability"],
+                         r["gemini_probability"],r["hybrid_probability"],r["gemini_weight"],
+                         r["gemini_model"],r["version"],r["actual"],r["evaluated_at_ms"]))
+                    db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?)",(t,t))
+    log("RESTORE",db.execute("SELECT count(*) FROM obs").fetchone()[0])
+
 def archive(db, client, bucket_name):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -222,7 +264,15 @@ def archive(db, client, bucket_name):
                 ps=[(None,)*11]
             for p in ps:
                 rows.append(dict(base,**dict(zip(("horizon_bars","target","baseline_probability","stat_probability","gemini_probability","hybrid_probability","gemini_weight","gemini_model","version","actual","evaluated_at_ms"),p))))
-        table=pa.Table.from_pylist(rows)
+        schema=pa.schema([
+            ("timestamp_ms",pa.int64()),("st",pa.string()),("ma",pa.string()),("price",pa.float64()),
+            ("st_distance",pa.float64()),("st_atr",pa.float64()),("st_speed",pa.float64()),("st_threshold",pa.float64()),("st_trend",pa.string()),
+            ("ma_distance",pa.float64()),("ma_atr",pa.float64()),("ma_speed",pa.float64()),("ma_threshold",pa.float64()),("ma_trend",pa.string()),
+            ("history_json",pa.string()),("horizon_bars",pa.int64()),("target",pa.string()),
+            ("baseline_probability",pa.float64()),("stat_probability",pa.float64()),("gemini_probability",pa.float64()),
+            ("hybrid_probability",pa.float64()),("gemini_weight",pa.float64()),("gemini_model",pa.string()),
+            ("version",pa.string()),("actual",pa.int64()),("evaluated_at_ms",pa.int64())])
+        table=pa.Table.from_pylist(rows,schema=schema)
         buf=BytesIO()
         pq.write_table(table,buf,compression="zstd")
         data=buf.getvalue()
@@ -244,11 +294,18 @@ def run():
     db=sqlite3.connect(str(root/"btc_st_ai_prediction.sqlite3"),timeout=15)
     init(db)
     client=bucket_name=None
+    recovered=bool(db.execute("SELECT 1 FROM meta WHERE key=\'restored\'").fetchone())
     last=None
     log("START paper-only; no orders")
     try:
         while True:
             try:
+                if not recovered:
+                    client,bucket_name=storage()
+                    restore(db,client,bucket_name)
+                    with db:
+                        db.execute("INSERT OR IGNORE INTO meta VALUES ('restored')")
+                    recovered=True
                 snap=btc_flag_context._snapshot
                 if snap and snap[0]!=last:
                     t=snap[0]
