@@ -1,0 +1,22 @@
+name: BTC ST AI paper tests
+on:
+  push:
+    branches: [btc-st-ai-prediction]
+  pull_request:
+    paths:
+      - 'btc_st_ai_prediction.py'
+      - 'btc_flag_context.py'
+      - 'test_btc_st_ai_prediction.py'
+      - '.github/workflows/btc-st-ai-tests.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile btc_st_ai_prediction.py btc_flag_context.py
+      - run: python -m unittest -v test_btc_st_ai_prediction
