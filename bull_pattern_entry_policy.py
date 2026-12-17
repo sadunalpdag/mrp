@@ -1,8 +1,5 @@
-"""Bull Flag signal-only policy; no exchange calls or executor imports.
-
-Default OFF. The owner must explicitly change the switch and deploy.
-Only the immutable first observation of a new 15m Bull Flag can qualify.
-"""
+"""Live formation sizing requires BTC spot 15m ST and ST MA both BUY."""
+import time
 import math
 import re
 from decimal import Decimal
@@ -88,7 +85,22 @@ def hourly_fraction(record, now):
     return Decimal("0.5")
 
 
+def _btc_allows_entry():
+    # Read the worker's immutable tuple once. Never wait on the order thread.
+    import btc_flag_context
+    snapshot = btc_flag_context._snapshot
+    boundary = (int(time.time()) // 900) * 900000
+    return bool(snapshot and snapshot[:3] == (boundary, "BUY", "BUY"))
+
+
 def fraction(record, now):
+    # The executor calls this again immediately before broker.buy.
+    if not _btc_allows_entry():
+        return None
+    return _formation_fraction(record, now)
+
+
+def _formation_fraction(record, now):
     if isinstance(record, dict) and record.get("strategy") == BULL_1H_STRATEGY:
         return hourly_fraction(record, now)
     if isinstance(record, dict) and record.get("strategy") == MORNING_STAR_STRATEGY:
@@ -127,7 +139,7 @@ def new_candidate(ident, symbol, kind, tf, status, position, observed_at):
 def set_submitter(callback):
     global _SUBMITTER
     _SUBMITTER = callback if any_enabled() else None
-    print("[FORMATION AUTO SUBMITTER] connected=%s" % (_SUBMITTER is not None), flush=True)
+    print("[FORMATION AUTO SUBMITTER] btc_st15=DOUBLE_BUY_REQUIRED connected=%s" % (_SUBMITTER is not None), flush=True)
 
 
 def _offer_log(record, now, result, detail=""):
@@ -147,6 +159,9 @@ def offer(record, now):
     # No transport, order API or callback invocation when OFF.
     if not strategy_enabled(record):
         _offer_log(record, now, "REJECTED", "STRATEGY_DISABLED")
+        return False
+    if not _btc_allows_entry():
+        _offer_log(record, now, "REJECTED", "BTC_ST15_DOUBLE_BUY_REQUIRED")
         return False
     size = fraction(record, now)
     if size is None:
