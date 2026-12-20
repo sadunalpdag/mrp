@@ -14,7 +14,10 @@ MAX_COINS = 25
 usage = Counter()
 STEP = 900000
 DAY = 96 * STEP
-FAPI = 'https://fapi.binance.com'
+import socket, ssl, os, base64, hashlib, select, struct, random
+API = 'https://api.bybit.com/v5/market/'
+WS_HOST = 'stream.bybit.com'
+REFRESH = 21600
 MARKETS = 'https://api.coingecko.com/api/v3/coins/markets'
 ALIASES = {'shiba-inu': '1000SHIBUSDT', 'pepe': '1000PEPEUSDT',
            'bonk': '1000BONKUSDT', 'floki': '1000FLOKIUSDT',
@@ -24,8 +27,6 @@ snapshot = {'rows': [], 'coins': [], 'end': 0, 'rank_ts': 0, 'status': 'starting
 states = {}
 universe = []
 rank_ts = 0
-retry_at = 0
-api_pause_until = 0
 rank_source = ''
 
 blocked = {}
@@ -57,17 +58,16 @@ def log_failure(endpoint, err):
     if until > 10**11:
         until /= 1000
     host = endpoint.split('/')[0]
-    if status in (418,429,451) or delay > 0 or until > now:
-        floor = 900 if status==418 and delay<=0 and until<=now else 300
+    if status in (403,418,429,451) or delay > 0 or until > now:
+        floor = 900 if status==418 and delay<=0 and until<=now else 610
         blocked[host] = max(blocked.get(host,0),now+floor,now+delay,until+2)
     # Never log request queries, raw response bodies, credentials or network addresses.
     reason = next((label for token,label in [('banned','ip_banned'),('too many requests','too_many_requests'),
         ('rate limit','rate_limit'),('restricted location','location_restricted'),('invalid symbol','invalid_symbol')]
         if token in msg.lower()),type(err).__name__)
-    weight = headers.get('X-MBX-USED-WEIGHT-1M','')
     code = body.get('code')
     print('ST_HTTP',json.dumps(dict(endpoint=endpoint,status=status,code=code if isinstance(code,int) else None,
-        reason=reason,weight_1m=int(weight) if weight.isdigit() else None,retry_sec=max(0,delay) or None,
+        reason=reason,retry_sec=max(0,delay) or None,
         ban_until_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(until)) if until else None,
         wait_sec=max(0,math.ceil(blocked.get(host,0)-now)),calls=dict(usage))),flush=True)
 
@@ -75,38 +75,50 @@ def get_json(url):
     parts = urlsplit(url)
     if time.time() < blocked.get(parts.hostname,0):
         raise RuntimeError('cooldown')
-    usage['klines' if '/klines?' in url else 'exchange' if url.startswith(FAPI) else 'ranking'] += 1
+    usage['klines' if '/kline?' in url else 'exchange' if url.startswith(API) else 'ranking'] += 1
     req = Request(url, headers={'User-Agent': 'MRP-market-supertrend/1.0', 'Accept': 'application/json'})
     try:
         with urlopen(req, timeout=10) as r:
-            weight = r.headers.get('X-MBX-USED-WEIGHT-1M') if url.startswith(FAPI) else None
-            if weight and weight.isdigit():
-                usage['ip_peak_1m'] = max(usage['ip_peak_1m'],int(weight))
-            return json.loads(r.read(4_000_000))
+            result = json.loads(r.read(8_000_000))
+            if url.startswith(API) and result.get('retCode') != 0:
+                code = result.get('retCode')
+                if code in (10006,10009,10018,10024):
+                    blocked[parts.hostname] = time.time()+610
+                print('ST_BYBIT_ERROR',parts.path,code,flush=True)
+                raise ValueError('Bybit response')
+            return result
     except Exception as err:
         log_failure(parts.hostname+parts.path,err)
         raise
 
-def get_universe():
-    global rank_source
+
+def ranked():
     try:
-        markets = get_json(MARKETS + '?' + urlencode(dict(vs_currency='usd', order='market_cap_desc', per_page=100, page=1, sparkline='false')))
-        if not isinstance(markets,list) or len(markets)<100:
-            raise ValueError('Incomplete CoinGecko ranking')
-        source = 'CoinGecko'
-    except Exception:
         raw = get_json('https://api.coinpaprika.com/v1/tickers?quotes=USD')
-        markets = [dict(id=x['name'].lower().replace(' ','-'),name=x['name'],symbol=x['symbol'],market_cap_rank=x['rank']) for x in raw if 1<=x.get('rank',0)<=100]
-        source = 'CoinPaprika'
-    result = match_universe(markets, get_json(FAPI + '/fapi/v1/exchangeInfo'))
-    rank_source = source
-    return result
+        markets = [dict(id=x['name'].lower().replace(' ','-'),name=x['name'],symbol=x['symbol'],market_cap_rank=x['rank']) for x in raw if isinstance(x.get('rank'),int) and 1<=x['rank']<=100]
+        if len(markets)<100:
+            raise ValueError('Incomplete ranking')
+        return markets,'CoinPaprika'
+    except Exception:
+        return get_json(MARKETS+'?'+urlencode(dict(vs_currency='usd',order='market_cap_desc',per_page=100,page=1,sparkline='false'))),'CoinGecko'
+
+def get_universe():
+    markets, source = ranked()
+    contracts = []
+    cursor = ''
+    for _ in range(10):
+        page = get_json(API+'instruments-info?'+urlencode(dict(category='linear',limit=1000,cursor=cursor)))['result']
+        contracts.extend(page['list'])
+        cursor = page.get('nextPageCursor')
+        if not cursor:
+            return match_universe(markets,dict(symbols=contracts)),source
+    raise ValueError('Incomplete instruments')
 
 def match_universe(markets, exchange):
     if not isinstance(markets, list) or len(markets) < 100:
         raise ValueError('Incomplete market cap list')
     contracts = {x['symbol']: x for x in exchange['symbols']
-                 if x.get('status') == 'TRADING' and x.get('contractType') == 'PERPETUAL' and x.get('quoteAsset') == 'USDT'}
+                 if x.get('status') == 'Trading' and x.get('contractType') == 'LinearPerpetual' and x.get('quoteCoin') == 'USDT'}
     counts = Counter(x['symbol'].upper() for x in markets)
     result = []
     used = set()
@@ -118,7 +130,9 @@ def match_universe(markets, exchange):
         if counts[base] != 1:
             continue
         normal = base + 'USDT'
-        symbol = normal if normal in contracts and contracts[normal]['baseAsset'] == base else ALIASES.get(c['id'])
+        symbol = normal if normal in contracts and contracts[normal]['baseCoin'] == base else ALIASES.get(c['id'])
+        if symbol not in contracts and '1000'+normal in contracts:
+            symbol = '1000'+normal
         if symbol in contracts and symbol not in used:
             result.append({'rank': rank, 'symbol': symbol, 'name': c['name']})
             used.add(symbol)
@@ -126,8 +140,13 @@ def match_universe(markets, exchange):
         raise ValueError('No matching perpetual contracts')
     return sorted(result, key=lambda x: x['rank'])[:MAX_COINS]
 
-def fetch_bars(symbol, end, n):
-    return get_json(FAPI + '/fapi/v1/klines?' + urlencode(dict(symbol=symbol, interval='15m', limit=n, endTime=end-1)))
+
+def fetch_bars(symbol,end,n):
+    payload=get_json(API+'kline?'+urlencode(dict(category='linear',symbol=symbol,interval='15',end=end-1,limit=n)))
+    if payload['result']['symbol']!=symbol:
+        raise ValueError('Symbol mismatch')
+    return [[int(b[0]),b[1],b[2],b[3],b[4],b[5],int(b[0])+STEP-1]
+            for b in reversed(payload['result']['list']) if int(b[0])+STEP<=end]
 
 def calculate(bars, end, previous=None):
     if not isinstance(bars, list) or not bars:
@@ -168,7 +187,7 @@ def calculate(bars, end, previous=None):
 
 def update_coin(symbol, end):
     prev = states.get(symbol)
-    if prev and prev['end'] == end:
+    if prev and prev['end'] >= end:
         return
     n = (end-prev['end'])//STEP if prev else 0
     if prev and 0 < n <= 96:
@@ -177,74 +196,206 @@ def update_coin(symbol, end):
             raise ValueError('Missing closed candles')
         states[symbol] = calculate(rows,end,prev)
     else:
-        states[symbol] = calculate(fetch_bars(symbol,end,499),end)
+        states[symbol] = calculate(fetch_bars(symbol,end,500),end)
 
 def data():
     with guard:
         return json.dumps(snapshot,ensure_ascii=False).encode()
 
-def cycle():
-    global universe, rank_ts, retry_at, snapshot, api_pause_until
-    usage.clear()
-    now = time.time()
-    end = (int((now-8)*1000)//STEP)*STEP
-    if now < max(api_pause_until,blocked.get('fapi.binance.com',0)):
-        return
-    if not universe or now-rank_ts >= 3600:
-        if now >= retry_at:
-            try:
-                universe = get_universe()
-                rank_ts = int(now)
-                states_keys = set(x['symbol'] for x in universe)
-                for symbol in list(states):
-                    if symbol not in states_keys:
-                        del states[symbol]
-            except Exception as err:
-                retry_at = now+300
-                print('supertrend ranking:',type(err).__name__,getattr(err,'code',''),flush=True)
-    if not universe or time.time() < blocked.get('fapi.binance.com',0):
-        if universe:
-            return
-        with guard:
-            snapshot = dict(rows=[],coins=[],end=0,rank_ts=0,status='ranking_unavailable',errors=0)
-        return
-    if snapshot.get('end') == end and snapshot.get('errors') == 0 and snapshot.get('rank_ts') == rank_ts:
-        return
-    coins,events,errors = [],[],0
-    paused = False
+
+# Public TLS WebSocket. No extensions negotiated, bounded incoming messages.
+def send(sock,payload,op=1):
+    raw=json.dumps(payload).encode() if op==1 else payload
+    mask=os.urandom(4)
+    size=len(raw)
+    length=bytes([128+size]) if size<126 else b'\xfe'+struct.pack('!H',size)
+    sock.sendall(bytes([128+op])+length+mask+bytes(v^mask[i%4] for i,v in enumerate(raw)))
+
+def exact(sock,n):
+    buf=bytearray()
+    while len(buf)<n:
+        part=sock.recv(n-len(buf))
+        if not part:
+            raise ConnectionError('EOF')
+        buf.extend(part)
+    return bytes(buf)
+
+def handshake(sock):
+    key=base64.b64encode(os.urandom(16)).decode()
+    sock.sendall(('GET /v5/public/linear HTTP/1.1\r\nHost: '+WS_HOST+'\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: '+key+'\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+    header=bytearray()
+    while not header.endswith(b'\r\n\r\n'):
+        if len(header)>16384:
+            raise ValueError('Header too large')
+        header.extend(exact(sock,1))
+    lines=header.decode('latin1').split('\r\n')
+    fields={k.lower():v.strip() for k,v in (l.split(':',1) for l in lines if ':' in l)}
+    accept=base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+    if lines[0].split()[1]!='101' or fields.get('sec-websocket-accept')!=accept or fields.get('upgrade','').lower()!='websocket':
+        print('ST_WS handshake rejected',lines[0].split()[1][:3],flush=True)
+        raise ConnectionError('Handshake')
+
+def receive(sock):
+    message=bytearray()
+    while True:
+        a,b=exact(sock,2)
+        op=a&15
+        if a&112 or b&128:
+            raise ValueError('Invalid frame')
+        n=b if b<126 else int.from_bytes(exact(sock,2 if b==126 else 8),'big')
+        if len(message)+n>1048576:
+            raise ValueError('Frame too large')
+        data=exact(sock,n)
+        if op==8:
+            raise ConnectionError('Close')
+        if op==9:
+            send(sock,data,10)
+            if not message:
+                return {}
+            continue
+        if op==10:
+            if not message:
+                return {}
+            continue
+        if op not in (0,1):
+            raise ValueError('Not text')
+        message.extend(data)
+        if a&128:
+            return json.loads(message)
+
+def boundary():
+    return int(time.time()*1000)//STEP*STEP
+
+def publish(connected):
+    global snapshot
+    end=boundary()
+    coins,events=[],[]
     for coin in universe:
-        s = coin['symbol']
-        try:
-            if paused:
-                raise ValueError('API pause')
-            update_coin(s,end)
-        except HTTPError as err:
-            errors += 1
-            print('supertrend candles:',s,err.code,flush=True)
-            if err.code in (418,429,451):
-                paused = True
-                api_pause_until = blocked.get('fapi.binance.com',time.time()+300)
-        except Exception as err:
-            errors += 1
-            print('supertrend candles:',s,type(err).__name__,flush=True)
-        finally:
-            time.sleep(.2)
-        st = states.get(s)
+        s=coin['symbol']
+        st=states.get(s)
         coins.append(dict(**coin,side=st['side'] if st and st['end']==end else None))
         if st:
             events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st['events'] if e['time']>end-DAY)
+    errors=sum(c['side'] is None for c in coins)
+    state='ranking_unavailable' if not coins else 'ok' if connected and not errors else 'partial'
     with guard:
-        snapshot=dict(rows=sorted(events,key=lambda e:(-e['time'],e['rank'])),coins=coins,end=end,rank_ts=rank_ts,rank_source=rank_source,status='partial' if errors else 'ok',errors=errors)
-    print('ST_REST',dict(usage),'errors',errors,flush=True)
-    print('supertrend scan:',len(coins),'contracts;',errors,'errors;',len(events),'changes',flush=True)
+        snapshot=dict(rows=sorted(events,key=lambda e:(-e['time'],e['rank'])),coins=coins,end=end if coins else 0,
+            rank_ts=rank_ts,rank_source=rank_source,status=state,errors=errors,ws=connected,source='Bybit')
+
+def repair(target):
+    for coin in universe:
+        symbol=coin['symbol']
+        if states.get(symbol,{}).get('end',0)>=target:
+            continue
+        if blocked.get('api.bybit.com',0)>time.time():
+            break
+        try:
+            update_coin(symbol,target)
+        except Exception as err:
+            print('ST_REPAIR',symbol,type(err).__name__,flush=True)
+        time.sleep(.22)
+    if usage:
+        print('ST_REST Bybit',dict(usage),'ready',sum(states.get(c['symbol'],{}).get('end',0)>=target for c in universe),'of',len(universe),rank_source,flush=True)
+        usage.clear()
+
+def apply_message(msg,symbols):
+    topic=msg.get('topic','')
+    if not topic.startswith('kline.15.'):
+        return False
+    s=topic.split('.',2)[2]
+    if s not in symbols:
+        return False
+    changed=False
+    for b in msg.get('data',[]):
+        if b.get('confirm') is not True:
+            continue
+        t=int(b['start'])
+        st=states.get(s)
+        if not st or st['end']!=t or int(b['end'])!=t+STEP-1:
+            continue
+        candle=[t,b['open'],b['high'],b['low'],b['close'],b['volume'],int(b['end'])]
+        states[s]=calculate([candle],t+STEP,st)
+        changed=True
+    return changed
+
+def listen(sock,refresh_at):
+    handshake(sock)
+    symbols={c['symbol'] for c in universe}
+    send(sock,dict(op='subscribe',args=['kline.15.'+s for s in sorted(symbols)]))
+    last=ping=started=time.monotonic()
+    ready=False
+    seen=set()
+    next_repair=0
+    published=boundary()
+    while time.time()<refresh_at:
+        now=time.monotonic()
+        if now-last>55 or (not ready and now-started>20):
+            raise TimeoutError('No feed')
+        if now-ping>=18:
+            send(sock,dict(op='ping'))
+            ping=now
+        end=boundary()
+        if end!=published:
+            publish(ready)
+            published=end
+        if ready and time.time()>=next_repair and time.time()*1000-end>35000:
+            missing=[s for s in symbols if states.get(s,{}).get('end',0)<end]
+            if missing:
+                repair(end)
+                publish(ready)
+            next_repair=time.time()+90
+        if not sock.pending() and not select.select([sock],[],[],2)[0]:
+            continue
+        msg=receive(sock)
+        last=time.monotonic()
+        if msg.get('op')=='subscribe':
+            if msg.get('success') is not True:
+                raise ValueError('Subscription rejected')
+            ready=True
+            publish(True)
+            print('ST_WS Bybit subscribed',len(symbols),flush=True)
+        if msg.get('topic','').startswith('kline.15.'):
+            symbol=msg['topic'].split('.',2)[2]
+            if symbol in symbols and symbol not in seen:
+                seen.add(symbol)
+                if len(seen) in (1,len(symbols)):
+                    print('ST_WS Bybit streaming',len(seen),'of',len(symbols),flush=True)
+        if apply_message(msg,symbols):
+            publish(ready)
+            if not snapshot['errors']:
+                print('ST_WS closed',len(symbols),snapshot['end'],'changes',len(snapshot['rows']),flush=True)
 
 def run():
-    # Respect the previous scan's pending cooldown across this rollout.
-    while time.time() < 1797795026:
-        time.sleep(2)
+    global universe,rank_ts,rank_source
+    refresh_at=0
+    backoff=5
     while True:
+        if time.time()>=refresh_at:
+            try:
+                new,source=get_universe()
+                universe,rank_source,rank_ts=new,source,int(time.time())
+                refresh_at=rank_ts+REFRESH
+                for s in set(states)-{c['symbol'] for c in new}:
+                    del states[s]
+            except Exception as err:
+                print('ST_RANK error',type(err).__name__,flush=True)
+                refresh_at=max(time.time()+300,blocked.get('api.bybit.com',0))
+        if not universe:
+            publish(False)
+            time.sleep(max(1,refresh_at-time.time()))
+            continue
+        started=time.monotonic()
         try:
-            cycle()
+            repair(boundary())
+            publish(False)
+            with socket.create_connection((WS_HOST,443),timeout=12) as raw:
+                with ssl.create_default_context().wrap_socket(raw,server_hostname=WS_HOST) as sock:
+                    listen(sock,refresh_at)
+            backoff=5
         except Exception as err:
-            print('supertrend cycle:',type(err).__name__,flush=True)
-        time.sleep(90)
+            publish(False)
+            print('ST_WS offline',type(err).__name__,flush=True)
+            if time.monotonic()-started>120:
+                backoff=5
+            time.sleep(backoff+random.random()*3)
+            backoff=min(300,backoff*2)
