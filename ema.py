@@ -16364,12 +16364,54 @@ def _bybit25_notify(db, data, end):
     return data.get('status')=='ok' and not data.get('errors')
 
 
+def bybit25_candidates(data, end, now):
+    import re
+    if (type(end) is not int or end % 900000 or not 0 <= now-end/1000 <= 120
+            or data.get('end') != end or data.get('source') != 'Bybit'
+            or data.get('ws') is not True or data.get('status') != 'ok'
+            or data.get('errors') != 0 or not 0 <= now-data['rank_ts'] <= 22200):
+        return []
+    coins = data['coins']
+    if not 1 <= len(coins) <= 25:
+        return []
+    selected = {c['symbol']:c for c in coins}
+    if len(selected) != len(coins):
+        return []
+    seen = set()
+    result = []
+    for row in data['rows']:
+        if row.get('time') != end:
+            continue
+        sym = row['symbol']
+        if sym in seen:
+            return []
+        seen.add(sym)
+        coin = selected.get(sym)
+        if (coin and re.fullmatch(r'[A-Z0-9]{1,30}USDT',sym) and coin['rank']==row['rank']
+                and row['from']=='SELL' and row['to']=='BUY' and coin['side']=='BUY'):
+            result.append((coin['rank'],sym))
+    return sorted(result)
+
+def _bybit25_offer(data,end):
+    import time
+    import bull_pattern_entry_policy as policy
+    executor=globals().get('_CRASH_NIGHT')
+    if executor is None or not policy.BYBIT25_ENABLED or end//1000 < executor.started:
+        return
+    for rank,symbol in bybit25_candidates(data,end,time.time()):
+        t=end//1000
+        record=dict(strategy=policy.BYBIT25,symbol=symbol,created_at=t,source='Bybit',
+                    tf='15m',signal_id=f'st25:{t}:{symbol}',initial_status='SELL_TO_BUY',initial_position=0.2)
+        accepted=executor.submit_bull(record)
+        log(f'[BYBIT ST25 ENTRY] {symbol} bar={end} queued={accepted}')
+
 def _bybit25_watch():
     import os, sqlite3, time, requests
     os.makedirs(DATA_DIR,exist_ok=True)
     db=sqlite3.connect(os.path.join(DATA_DIR,'bybit25_notify.sqlite'))
     db.execute('create table if not exists delivered (bar integer, symbol text, primary key(bar,symbol))')
-    log('[BYBIT ST25] Telegram monitor started | closed candles only')
+    offered=None
+    log('[BYBIT ST25] Telegram and live queue | closed SELL to BUY | fraction=0.2 | combined cap=6')
     while True:
         now=time.time()
         end=int(now//900)*900000
@@ -16382,7 +16424,14 @@ def _bybit25_watch():
             r.raise_for_status()
             if int(time.time()//900)*900000 != end:
                 continue
-            if _bybit25_notify(db,r.json(),end):
+            data=r.json()
+            if offered!=end and data.get('end')==end and data.get('status')=='ok' and data.get('ws') is True:
+                offered=end
+                try:
+                    _bybit25_offer(data,end)
+                except Exception as exc:
+                    log('[BYBIT ST25 ENTRY] skipped '+type(exc).__name__)
+            if _bybit25_notify(db,data,end):
                 log(f'[BYBIT ST25] checked bar={end}')
                 time.sleep(max(1,end/1000+912-time.time()))
                 continue
