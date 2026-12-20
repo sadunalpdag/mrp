@@ -61,8 +61,42 @@ def read_direction():
         raise ValueError('Invalid direction')
     return json.dumps(dict(time=ts,direction=side),ensure_ascii=False).encode()
 
+
+closed_lock=threading.Lock()
+closed_cache=None
+closed_until=0
+def read_closed():
+    from datetime import datetime, timezone, timedelta
+    args=urlencode(dict(tqx='out:csv',sheet='Kapanan İşlemler',range='B1:R',headers='1'))
+    url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
+    with urlopen(url,timeout=18) as result:
+        raw=result.read(4_000_001)
+    if len(raw)>4_000_000: raise ValueError('Oversize')
+    rows=csv.reader(io.StringIO(raw.decode('utf-8-sig')))
+    header=next(rows)
+    if [header[i].strip() for i in (0,1,7,16)]!=['Coin','Strateji','Kapanış (Paris)','İşlem durumu']:
+        raise ValueError('Header')
+    def stamp(v):
+        dt=datetime.fromisoformat(v)
+        if dt.tzinfo is None: raise ValueError('No timezone')
+        return dt.astimezone(timezone(timedelta(hours=3))).strftime('%Y-%m-%d %H:%M:%S')
+    clean=[]
+    for row in rows:
+        if len(row)<17 or not row[16].strip().startswith('KAPANDI') or not row[7]: continue
+        if not re.fullmatch(r'[^\W_]{1,30}USDT',row[0]): continue
+        try:
+            end=stamp(row[7])
+            start=stamp(row[6]) if row[6] else '—'
+        except ValueError: continue
+        def number(i):
+            return row[i] if re.fullmatch(r'\d{1,12}([,.]\d{1,16})?',row[i]) else '—'
+        clean.append([row[0],end,row[1][:42] or '—',row[2][:8] or '—',row[5][:55] or '—',start,number(8),number(10),number(13)])
+    if not clean: raise ValueError('No confirmed closes')
+    return json.dumps(dict(rows=sorted(clean,key=lambda r:r[1],reverse=True)[:100],ts=int(time.time())),ensure_ascii=False).encode()
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
+        global closed_cache,closed_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/supertrend':
@@ -77,6 +111,15 @@ class API(BaseHTTPRequestHandler):
                         print('direction:',type(err).__name__,flush=True)
                         direction_until=time.time()+15
                 data=direction_cache
+        elif self.path=='/closed':
+            with closed_lock:
+                if time.time()>closed_until:
+                    try:
+                        closed_cache=read_closed()
+                    except Exception as err:
+                        print('ST_CLOSED',type(err).__name__,flush=True)
+                    closed_until=time.time()+60
+                data=closed_cache
         elif self.path=='/daily':
             with lock:
                 if time.time()>daily_until:
