@@ -184,6 +184,13 @@ def error_details(error):
     return 'Kod: LOCAL_CHECK | Neden: Yerel kontrol başarısız ('+type(error).__name__+').' 
 
 
+def check_six(positions, orders, reserved, closing):
+    active = [p['symbol'] for p in positions if D(p['positionAmt']) != 0]
+    entries = [o['symbol'] for o in orders if not closing(o)]
+    unseen = set(reserved).difference(active, entries)
+    if len(active) + len(entries) + len(unseen) >= 6:
+        raise ValueError('MAX_TOTAL_SIX')
+
 class BinanceBroker:
     def __init__(self, key, secret):
         if not key or not secret:
@@ -357,7 +364,7 @@ class BinanceBroker:
         active = {p['symbol'] for p in positions if D(p['positionAmt']) != 0}
         # Reject at the active-position cap before additional REST requests.
         open_cap = getattr(self, 'max_open_positions', 10)
-        if len(active) >= open_cap:
+        if len(active) >= min(6,open_cap):
             self.last_capacity_snapshot = dict(open_positions=len(active),
                                                pending_entries=None, at=time.time())
             raise ValueError('MAX_OPEN_POSITIONS_REACHED')
@@ -390,6 +397,7 @@ class BinanceBroker:
                                            at=time.time())
         if len(opening_orders) >= getattr(self, 'max_pending_entries', 15):
             raise ValueError('MAX_PENDING_ENTRY_ORDERS_REACHED')
+        check_six(positions, all_orders, getattr(self, 'reserved_symbols', ()), self.is_closing_order)
         self.check_slots(active, all_orders)
         # Operator visibility without another REST call or any cancellation.
         # Only explicitly tagged bot BUY orders count as the bot's own pending
@@ -1614,7 +1622,7 @@ class NightExecutor:
         # Crash-only gate; Bull formation entries are unaffected.
         if record.get('strategy') not in (
                 bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY,
-                bull_entry.BULL_1H_STRATEGY):
+                bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25):
             reason = crash_entry_gate(record, self.clock())
             if reason:
                 self.entry_skip(symbol, reason)
@@ -1658,7 +1666,8 @@ class NightExecutor:
         from crash_failure_shadow import entry_block_reason, position_fraction, SIZING_VERSION
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
-        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY)
+        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25)
+        is_st25 = record.get('strategy') == bull_entry.BYBIT25
         crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
             crash_gate if crash_gate else
@@ -1696,7 +1705,7 @@ class NightExecutor:
         target_usdt = configured_usdt * D(str(fraction))
         # Whole-USDT budgets use ceiling, including half-size/30% risk tiers.
         # Existing trades and static-sized strategy remain unchanged.
-        if self._auto_sizing_on():
+        if not is_st25 and self._auto_sizing_on():
             target_usdt = max(D('1'), target_usdt.quantize(
                 D('1'), rounding=ROUND_UP))
         flags = {} if is_bull else record['failure_shadow']['flags']
@@ -1709,7 +1718,18 @@ class NightExecutor:
             self.entry_skip(symbol, 'EXISTING_ORDER')
             return
         try:
+            reserved = {o['symbol'] for o in self.state['orders'].values() if o['phase'] not in TERMINAL_PHASES}
+            if len(reserved) >= 6:
+                self.entry_skip(symbol,'MAX_TOTAL_SIX')
+                return
+            if isinstance(self.broker, BinanceBroker):
+                self.broker.reserved_symbols = reserved
             info = self.broker.info(symbol)
+            if is_st25 and (info.get('symbol')!=symbol or info.get('quoteAsset')!='USDT'
+                    or info.get('contractType')!='PERPETUAL' or info.get('status')!='TRADING'
+                    or info.get('baseAsset') != symbol[:-4]):
+                self.entry_skip(symbol,'ST25_UNMATCHED_CONTRACT')
+                return
             if is_bull:
                 position_side = self.broker.preflight(symbol)
                 quote = self.broker.request('GET', '/fapi/v1/ticker/bookTicker', {'symbol': symbol}, signed=False)
@@ -1727,6 +1747,12 @@ class NightExecutor:
                 position_side = self.broker.preflight(symbol)
             p['position_side'] = position_side if position_side in ('BOTH', 'LONG') else 'BOTH'
         except Exception as error:
+            if isinstance(error,ValueError) and str(error)=='MAX_TOTAL_SIX':
+                self.entry_skip(symbol,'MAX_TOTAL_SIX')
+                return
+            if is_st25 and isinstance(error,(KeyError,ValueError)):
+                self.entry_skip(symbol,'ST25_PREFLIGHT_'+(str(error)[:60] if isinstance(error,ValueError) else 'UNAVAILABLE'))
+                return
             # A full capacity gate is not a fault; do not quarantine a coin.
             # Existing TP protection and reconciliation continue normally.
             if isinstance(error, ValueError) and str(error) in (
@@ -1806,7 +1832,7 @@ class NightExecutor:
                      risk_flag_count=risk_count, risk_position_fraction=float(fraction),
                      risk_configured_usdt=str(configured_usdt),
                      risk_target_usdt=str(target_usdt),
-                     risk_tp_pct=str(tp_pct), risk_tp_policy_version=('morning_star_tp_1pct' if record.get('strategy') == bull_entry.MORNING_STAR_STRATEGY else 'bull_flag_1h_tp_1pct' if record.get('strategy') == bull_entry.BULL_1H_STRATEGY else 'bull_flag_tp_1pct') if is_bull else 'risk_tier_tp_v2_four_flags',
+                     risk_tp_pct=str(tp_pct), risk_tp_policy_version=('bybit_st25_tp_1pct' if is_st25 else 'morning_star_tp_1pct' if record.get('strategy') == bull_entry.MORNING_STAR_STRATEGY else 'bull_flag_1h_tp_1pct' if record.get('strategy') == bull_entry.BULL_1H_STRATEGY else 'bull_flag_tp_1pct') if is_bull else 'risk_tier_tp_v2_four_flags',
                      risk_effective_notional_usdt=str(D(p['quantity'])*D(p['price'])), **p)
         if not is_bull:
             order['initial_status'] = record.get('v2_status')
@@ -1824,6 +1850,7 @@ class NightExecutor:
         final_now = self.clock()
         crash_gate = None if is_bull else crash_entry_gate(record, final_now)
         if (crash_gate or self.profit_lock.entries_blocked() or not self.enabled.is_set()
+                or (is_st25 and (self.state['halt'] or self.position_usdt != configured_usdt or symbol in self.profit_lock.closing_symbols()))
                 or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))
                 or (not is_bull and (not 0 <= final_now-observed_at <= 120
                     or (isinstance(record.get('created_at'), (int, float))
@@ -2014,7 +2041,7 @@ class NightExecutor:
                         order['entry_avg_price'] = str(avg)
                 except (ValueError, ArithmeticError, TypeError):
                     pass
-                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY):
+                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
                         avg = D(str(entry.get('avgPrice')))
