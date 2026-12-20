@@ -16190,12 +16190,14 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk", metrics=None):
               "Ortak durum","SuperTrend değişimi","ST MA değişimi", "Sonraki kapanış", "15 dk değişim (%)", "ST · 15 dk sonuç", "ST MA · 15 dk sonuç"]
     legacy = header
     header = legacy[:7] + ["ST son dönüş fiyatı","ST MA son dönüş fiyatı","ST sonuç","ST MA sonuç"]
-    base = header
+    base = previous_header = header
     span = "A1:K1"
     if metrics:
         import btc_flag_context
-        header = base + btc_flag_context.HEADERS
-        span = "A1:AC1"
+        import btc_virtual_direction as virtual
+        previous_header = base + btc_flag_context.HEADERS
+        header = previous_header + virtual.HISTORY
+        span = "A1:AI1"
     seed = _btc_flip_scores(rows)
     rows = rows[:96]
     client = _get_gspread_client()
@@ -16207,7 +16209,7 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk", metrics=None):
     except WorksheetNotFound:
         tab = book.add_worksheet(title=title,rows=100,cols=11)
     current = tab.row_values(1)
-    if current and current not in (header,header[:7],legacy,base):
+    if current and current not in (header,header[:7],legacy,base,previous_header):
         raise ValueError("unexpected BTC header")
     if tab.col_count < len(header):
         tab.resize(cols=len(header))
@@ -16233,7 +16235,7 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk", metrics=None):
     if len(recorded) <= len(seed):
         refs = [v or None for v in seed[len(recorded)-1][:2]]
     first = []
-    if current in (header,base):
+    if current in (header,base,previous_header):
         first = tab.row_values(len(recorded)+1, value_render_option="UNFORMATTED_VALUE")
         for k in range(2):
             if len(first)>7+k and first[7+k] != "":
@@ -16256,9 +16258,17 @@ def _btc_st_publish(rows, title="BTCUSDT 15 dk", metrics=None):
             else:
                 output.append(computed)
         tab.update(range_name=area,values=output,raw=True)
+        # Backfill the initial history once. Only fill inserted rows subsequently.
+        history_n = len(recorded) if current != header or len(first)<35 else max(1,len(fresh))
+        history = virtual.history_values(recorded, history_n)
+        tab.update(range_name="AD2:AI"+str(history_n+1),values=history,raw=True)
     check = tab.row_values(2, value_render_option="UNFORMATTED_VALUE")
     if check[:7] != rows[0] or check[7:11] != values[0] or (metrics and len(check)<29):
         raise ValueError("BTC sheet readback")
+    if metrics:
+        if check[29:35] != history[0]:
+            raise ValueError("BTC direction readback")
+        log(f"[BTC DIRECTION] {check[0]} {check[29]} bull={check[30]} bear={check[31]} rows={history_n}")
     log(f"[BTC ST15] verified {check[0]} results={check[9:11]} distance={check[11:13]}")
     log(f"[{title}] Sheets OK tab={tab.id} added={len(fresh)} {check[0]} {check[2:5]}")
 
@@ -16326,7 +16336,7 @@ def _btc_st_watch():
                         _,before,now,_ = ma[-1]
                         import btc_flag_context
                         series = btc_flag_context.build(st,ma,bands,ma_bands)
-                        btc_flag_context.publish(boundary, side, now, series)
+                        btc_flag_context.publish(boundary, side, now, series, bars=bars)
                         break
                     except Exception:
                         if host == "api.binance.com":

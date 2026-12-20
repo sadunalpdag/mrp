@@ -1,4 +1,5 @@
-"""Live formation sizing requires BTC spot 15m ST and ST MA both BUY."""
+"""Live formation sizing requires BTC spot 15m ST and ST MA both BUY and BOT_STATUS direction Yukarı."""
+import btc_virtual_direction as virtual
 import time
 import math
 import re
@@ -86,17 +87,26 @@ def hourly_fraction(record, now):
     return Decimal("0.5")
 
 
-def _btc_allows_entry():
-    # Read the worker's immutable tuple once. Never wait on the order thread.
-    import btc_flag_context
-    snapshot = btc_flag_context._snapshot
-    boundary = (int(time.time()) // 900) * 900000
-    return bool(snapshot and snapshot[:3] == (boundary, "BUY", "BUY"))
+def _btc_block(record):
+    # Local, non-blocking. Never carry a rejected signal into a later bar.
+    now_ms = int(time.time() * 1000)
+    decision = virtual.at(now_ms)
+    if not decision:
+        return "BTC_ST15_DIRECTION_MISSING"
+    if decision["st"] != "BUY" or decision["ma"] != "BUY":
+        return "BTC_ST15_DOUBLE_BUY_REQUIRED"
+    if decision["direction"] == "Bekle":
+        return "BTC_ST15_BEKLE"
+    if decision["direction"] != "Yukarı":
+        return "BTC_ST15_NOT_UP"
+    if isinstance(record, dict) and record.get("btc_signal_bar", decision["close_ms"]) != decision["close_ms"]:
+        return "BTC_ST15_SIGNAL_BAR_CHANGED"
+    return None
 
 
 def fraction(record, now):
     # The executor calls this again immediately before broker.buy.
-    if not _btc_allows_entry():
+    if _btc_block(record):
         return None
     return _formation_fraction(record, now)
 
@@ -140,7 +150,7 @@ def new_candidate(ident, symbol, kind, tf, status, position, observed_at):
 def set_submitter(callback):
     global _SUBMITTER
     _SUBMITTER = callback if any_enabled() else None
-    print("[FORMATION AUTO SUBMITTER] btc_st15=DOUBLE_BUY_REQUIRED connected=%s" % (_SUBMITTER is not None), flush=True)
+    print("[FORMATION AUTO SUBMITTER] btc_st15=DOUBLE_BUY_AND_UP_REQUIRED connected=%s" % (_SUBMITTER is not None), flush=True)
 
 
 def _offer_log(record, now, result, detail=""):
@@ -161,8 +171,9 @@ def offer(record, now):
     if not strategy_enabled(record):
         _offer_log(record, now, "REJECTED", "STRATEGY_DISABLED")
         return False
-    if not _btc_allows_entry():
-        _offer_log(record, now, "REJECTED", "BTC_ST15_DOUBLE_BUY_REQUIRED")
+    blocked = _btc_block(record)
+    if blocked:
+        _offer_log(record, now, "REJECTED", blocked)
         return False
     size = fraction(record, now)
     if size is None:

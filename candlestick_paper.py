@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+import btc_virtual_direction as virtual
 import formation_paper_ohlcv as paper_candles
 import websocket
 
@@ -30,7 +31,7 @@ _USAGE = None
 HEADERS = ["ID", "Coin", "Pattern", "TF", "Entry Paris", "Entry UTC",
            "Entry", "TP +1%", "8h deadline UTC", "Status", "TP reached",
            "TP time UTC", "8h close", "8h return %", "Max up %",
-           "Max down %", "Bars", "Source", "Notes"]
+           "Max down %", "Bars", "Source", "Notes"] + virtual.SIGNAL
 
 
 def _db():
@@ -48,7 +49,13 @@ def _db():
     con.execute("""CREATE TABLE IF NOT EXISTS archive_days (
         day TEXT PRIMARY KEY, done INTEGER DEFAULT 0)""")
     con.execute("CREATE TABLE IF NOT EXISTS scan_state (id INTEGER PRIMARY KEY, last_scan_ms INTEGER NOT NULL)")
-    con.commit()
+    # Serialize first-run migration against the WS settlement thread.
+    if "btc_virtual" not in {x[1] for x in con.execute("PRAGMA table_info(signals)")}:
+        con.execute("BEGIN IMMEDIATE")
+        if "btc_virtual" not in {x[1] for x in con.execute("PRAGMA table_info(signals)")}:
+            con.execute("ALTER TABLE signals ADD COLUMN btc_virtual TEXT")
+            con.execute("UPDATE signals SET sheet_dirty=1 WHERE id=(SELECT id FROM signals LIMIT 1)")
+        con.commit()
     return con
 
 
@@ -267,6 +274,18 @@ def _sheet(db):
             tab = book.worksheet("HAMMER_MORNING_STAR")
         except gspread.WorksheetNotFound:
             tab = book.add_worksheet(title="HAMMER_MORNING_STAR", rows=1200, cols=len(HEADERS))
+        if tab.col_count < len(HEADERS):
+            tab.resize(cols=len(HEADERS))
+        # Old records have SQL NULL. A missing live observation uses JSON null.
+        old = db.execute("SELECT id,entry_ms FROM signals WHERE pattern='Morning Star' AND btc_virtual IS NULL ORDER BY entry_ms DESC LIMIT 1000").fetchall()
+        if old and not getattr(_sheet, "_replayed", False):
+            lookup = virtual.replay(book)
+            if lookup:
+                with db:
+                    db.executemany("UPDATE signals SET btc_virtual=? WHERE id=? AND btc_virtual IS NULL",
+                                   [(json.dumps(lookup[t//BAR*BAR],ensure_ascii=False), key)
+                                    for key,t in old if t//BAR*BAR in lookup])
+                _sheet._replayed = True
         rows = [HEADERS]
         for x in db.execute("SELECT * FROM signals ORDER BY entry_ms DESC LIMIT 1000"):
             rows.append([x["id"], x["symbol"], x["pattern"], x["tf"],
@@ -277,8 +296,11 @@ def _sheet(db):
                          x["close_8h"] or "", x["ret_pct"] if x["ret_pct"] is not None else "",
                          x["up_pct"] if x["up_pct"] is not None else "",
                          x["down_pct"] if x["down_pct"] is not None else "",
-                         x["bars"] or "", "CoinBeacon", x["notes"] or ""])
+                         x["bars"] or "", "CoinBeacon", x["notes"] or "",
+                         *(virtual.signal_values(json.loads(x["btc_virtual"] or "null"))
+                           if x["pattern"] == "Morning Star" else [""]*len(virtual.SIGNAL))])
         tab.update(range_name="A1", values=rows)
+        print("[MORNING PAPER] directions synced",len(rows)-1,flush=True)
         db.execute("UPDATE signals SET sheet_dirty=0")
         db.commit()
     except Exception as exc:
@@ -308,6 +330,9 @@ def _archive(db, now):
             "id","symbol","pattern","tf","entry_ms","entry","target",
             "deadline_ms","state","tp_ms","close_8h","ret_pct",
             "up_pct","down_pct","bars")} for x in rows]
+        for rec, row in zip(records, rows):
+            if row["btc_virtual"]:
+                rec["btc_virtual"] = json.loads(row["btc_virtual"])
         try:
             from btc_hourly_direction import _r2_client
             client, bucket = _r2_client()
@@ -345,6 +370,8 @@ def step():
         db.execute("INSERT OR REPLACE INTO scan_state VALUES (1,?)", (now,))
         db.commit()
         active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
+        got_direction = False
+        decision = None
         for tf in FRAMES:
             try:
                 if not _scan_quota_ok():
@@ -371,10 +398,14 @@ def step():
                     # Do not create a historical entry from a stale board snapshot.
                     if now - anchor > 24*3_600_000:
                         continue
+                    if name == "Morning Star" and not got_direction:
+                        decision = virtual.at(now, wait=True)
+                        got_direction = True
+                    meta = json.dumps(decision, ensure_ascii=False) if name == "Morning Star" else None
                     db.execute("""INSERT INTO signals (id,symbol,pattern,tf,anchor_ms,
-                                  entry_ms,entry,target,deadline_ms,state)
-                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE')""",
-                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON))
+                                  entry_ms,entry,target,deadline_ms,state,btc_virtual)
+                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE',?)""",
+                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON,meta))
                     db.commit()
                     active.add(symbol)
                     if tf == "1h" and name == "Morning Star":
@@ -382,6 +413,7 @@ def step():
                             import bull_pattern_entry_policy as entries
                             candidate = entries.morning_candidate(
                                 ident, symbol, tf, name, now / 1000, anchor / 1000)
+                            candidate["btc_signal_bar"] = (decision or {}).get("close_ms")
                             entries.offer(candidate, time.time())
                         except Exception as exc:
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)

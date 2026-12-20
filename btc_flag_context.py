@@ -2,9 +2,11 @@
 import time
 
 _snapshot = None
+_research_bars = None
 
-def publish(boundary, st, ma, series=None):
-    global _snapshot
+def publish(boundary, st, ma, series=None, *, bars=None):
+    global _snapshot, _research_bars
+    _research_bars = (boundary, tuple(bars[-98:])) if bars else None
     _snapshot = (boundary, st, ma, series or {})
     # Independent, optional paper research: never block the existing BTC feed.
     try:

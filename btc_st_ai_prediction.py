@@ -60,6 +60,7 @@ def day(t):
 
 def init(db):
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS research (t INTEGER PRIMARY KEY, payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS obs (t INTEGER PRIMARY KEY, payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS attempts (t INTEGER PRIMARY KEY, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS predictions (
@@ -259,6 +260,8 @@ def restore(db, client, bucket_name):
                                       "ma_distance","ma_atr","ma_speed","ma_threshold","ma_trend")}
                 f["history"]=json.loads(r["history_json"])
                 db.execute("INSERT OR IGNORE INTO obs VALUES (?,?)",(t,dump(f)))
+                if r.get("research_json"):
+                    db.execute("INSERT OR IGNORE INTO research VALUES (?,?)", (t,r["research_json"]))
                 if r["target"] is not None:
                     db.execute("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (t,r["horizon_bars"],r["target"],r["baseline_probability"],r["stat_probability"],
@@ -266,6 +269,22 @@ def restore(db, client, bucket_name):
                          r["gemini_model"],r["version"],r["actual"],r["evaluated_at_ms"]))
                     db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?)",(t,t))
     log("RESTORE",db.execute("SELECT count(*) FROM obs").fetchone()[0])
+
+def save_research(db, t):
+    """Side channel only. Never change the Gemini prompt, predictions or orders."""
+    try:
+        import btc_flag_context as feed
+        import btc_virtual_direction as virtual
+        from btc_research_features import compute
+        sample = feed._research_bars
+        if sample and sample[0] == t:
+            result = compute(t, sample[1], virtual.at(t))
+            with db:
+                db.execute("INSERT OR IGNORE INTO research VALUES (?,?)", (t,dump(result)))
+            log("RESEARCH",t,result["version"],result.get("virtual_direction"),"fields",len(result))
+    except Exception as exc:
+        log("RESEARCH_SKIP",type(exc).__name__)
+
 
 def archive(db, client, bucket_name):
     import pyarrow as pa
@@ -275,11 +294,15 @@ def archive(db, client, bucket_name):
         items=db.execute("SELECT t,payload FROM obs WHERE t>=? AND t<? ORDER BY t",(start,start+86400000)).fetchall()
         if not items:
             continue
+        research = dict(db.execute("SELECT t,payload FROM research WHERE t>=? AND t<?", (start,start+86400000)))
         rows=[]
         for t, raw in items:
             f=json.loads(raw)
             history=f.pop("history")
-            base=dict(timestamp_ms=t,**f,history_json=dump(history))
+            extra = json.loads(research.get(t, "{}"))
+            base=dict(timestamp_ms=t,**f,history_json=dump(history),research_json=research.get(t),
+                      kalman_price=extra.get("kalman_price"),kalman_15m=extra.get("kalman_15m"),
+                      kalman_60m=extra.get("kalman_60m"),virtual_direction=extra.get("virtual_direction"))
             ps=db.execute("SELECT h,target,baseline,stat,ai,hybrid,weight,model,version,actual,evaluated_at FROM predictions WHERE t=? ORDER BY h,target",(t,)).fetchall()
             if not ps:
                 ps=[(None,)*11]
@@ -292,7 +315,9 @@ def archive(db, client, bucket_name):
             ("history_json",pa.string()),("horizon_bars",pa.int64()),("target",pa.string()),
             ("baseline_probability",pa.float64()),("stat_probability",pa.float64()),("gemini_probability",pa.float64()),
             ("hybrid_probability",pa.float64()),("gemini_weight",pa.float64()),("gemini_model",pa.string()),
-            ("version",pa.string()),("actual",pa.int64()),("evaluated_at_ms",pa.int64())])
+            ("version",pa.string()),("actual",pa.int64()),("evaluated_at_ms",pa.int64()),
+            ("research_json",pa.string()),("kalman_price",pa.float64()),("kalman_15m",pa.float64()),
+            ("kalman_60m",pa.float64()),("virtual_direction",pa.string())])
         table=pa.Table.from_pylist(rows,schema=schema)
         buf=BytesIO()
         pq.write_table(table,buf,compression="zstd")
@@ -306,7 +331,7 @@ def archive(db, client, bucket_name):
             raise ValueError("archive verification failed")
         with db:
             db.execute("DELETE FROM dirty WHERE d=?",(d,))
-        log("ARCHIVED",key,len(rows),len(data))
+        log("ARCHIVED",key,len(rows),len(data),"research_bars",len(research))
 
 # Sheets is a bounded, read-only research view; R2 retains the full archive.
 REPORT_TITLE = "BTC AI Prediction"
@@ -460,6 +485,7 @@ def run():
                         db.execute("INSERT OR IGNORE INTO obs VALUES (?,?)",(t,dump(f)))
                         mark(db,t)
                         resolve(db,t,f)
+                    save_research(db,t)
                     predict(db,t,f)
                     last=t
                 if db.execute("SELECT 1 FROM dirty LIMIT 1").fetchone():

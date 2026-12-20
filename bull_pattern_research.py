@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import btc_flag_context
+import btc_virtual_direction as virtual
 import formation_paper_ohlcv as paper_candles
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
@@ -22,6 +23,7 @@ STEP_MS = 900_000
 EIGHT = 8 * 3600_000
 DAY = 24 * 3600_000
 MAX_NEW_PER_SCAN = 12
+BEARS = ("bear-flag", "bear-pennant")
 _STARTED = False
 
 
@@ -74,7 +76,7 @@ def extract(row, tf):
     item = row["item"]
     kind = str(item.get("type", "")).lower().replace(" ", "-")
     sym = row.get("symbol", "")
-    if kind not in ("bull-flag", "bull-pennant", "bear-flag") or not isinstance(sym, str) or not sym.endswith("USDT"):
+    if kind not in ("bull-flag", "bull-pennant", *BEARS) or not isinstance(sym, str) or not sym.endswith("USDT"):
         return None
     if row.get("exchange") != "binance-futures" or row.get("tf") != tf:
         return None
@@ -118,7 +120,7 @@ def _paper_open(obj, symbol, status, now):
         return False
     obj["entry"] = price
     obj["entry_ms"] = now
-    obj["target"] = price * (0.99 if obj["payload"].get("kind") == "bear-flag" else 1.01)
+    obj["target"] = price * (0.99 if obj["payload"].get("kind") in BEARS else 1.01)
     obj["payload"]["entry_reason"] = "SIGNAL_MARKET_NEAR_FORMING"
     obj["payload"]["entry_quote_at_ms"] = now
     obj["payload"]["entry_price_source"] = "BINANCE_FUTURES_LAST_PRICE"
@@ -162,6 +164,7 @@ def _r2(db, obj):
             return
         stamp = datetime.fromtimestamp(obj["first_ms"]/1000, timezone.utc).strftime("%Y-%m")
         key = "bull-patterns-learning/%s/%s.json.gz" % (stamp,obj["id"])
+        obj["payload"].update(result_8h=obj["outcome_8h"], entry=obj["entry"], target=obj["target"])
         body = gzip.compress(json.dumps(obj["payload"], separators=(",", ":"), allow_nan=False).encode())
         client.put_object(Bucket=bucket,Key=key,Body=body,
                           ContentType="application/json",ContentEncoding="gzip")
@@ -350,16 +353,19 @@ def _sheet(db):
         creds = (Credentials.from_service_account_info(info,scopes=scopes) if isinstance(info,dict)
                  else Credentials.from_service_account_file(raw,scopes=scopes))
         book = gspread.authorize(creds).open_by_key(sid)
+        width = 42 + len(virtual.SIGNAL)
         try:
             sheet = book.worksheet("BULL_PATTERNS_LEARNING")
         except gspread.WorksheetNotFound:
-            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=42)
-        if sheet.col_count < 42:
-            sheet.resize(cols=42)
+            sheet = book.add_worksheet(title="BULL_PATTERNS_LEARNING",rows=1500,cols=width)
+        if sheet.col_count < width:
+            sheet.resize(cols=width)
+        if not getattr(_sheet, "_history", None):
+            _sheet._history = virtual.replay(book)
         values = [["ID","Coin","Pattern","TF","First UTC","Last UTC","Status",
                    "Position","Lower","Upper","TP 1% target","Paper entry",
                    "TP 8h","TP 24h","Observations","24h closed bars",
-                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"] + btc_flag_context.HEADERS]
+                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"] + btc_flag_context.HEADERS + virtual.SIGNAL]
         for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
             r=dict(row); p=json.loads(r["payload"]); latest=p.get("latest",{})
             values.append([r["id"],r["symbol"],r["kind"],r["tf"],
@@ -372,7 +378,8 @@ def _sheet(db):
                 p.get("video_shadow",{}).get("setup_status",""),
                 p.get("video_shadow",{}).get("outcome_24h",{}).get("result",""),p.get("btc_st",""),p.get("btc_ma",""),p.get("btc_direction",""),
                 *[p.get("btc_st_"+tf,"") for tf in ("1h","4h","1d")],
-                *(p.get("btc_distance") or [""]*18)])
+                *(p.get("btc_distance") or [""]*18),
+                *virtual.signal_values(p.get("btc_virtual", _sheet._history.get(_closed(r["first_ms"]))))])
         sheet.update(range_name="A1",values=values)
         # Preserve existing BULL_WICK_LEARNING history without further writes.
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
@@ -388,7 +395,7 @@ def step():
     db=database()
     try:
         st, ma, btc = btc_flag_context.direction(now)
-        higher = {'btc_distance': btc_flag_context.lookup(now)}
+        higher = {'btc_distance': btc_flag_context.lookup(now), 'btc_virtual': virtual.at(now)}
         deadline = time.monotonic() + 15
         while True:
             cache = getattr(btc_flag_context, "higher_st", {})
@@ -403,9 +410,16 @@ def step():
         bear_count=0
         for tf in FRAMES:
             try:
-                data=legacy._api("/public/detectors/patterns",
-                    {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
-                     "type":"bull-flag,bull-pennant,bear-flag"})
+                params = {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
+                          "type":"bull-flag,bull-pennant,bear-flag,bear-pennant"}
+                try:
+                    data = legacy._api("/public/detectors/patterns", params)
+                except legacy.requests.HTTPError as exc:
+                    if getattr(exc.response, "status_code", None) not in (400, 422):
+                        raise
+                    LOG.warning("Bear Pennant query rejected on %s; keeping prior detectors", tf)
+                    data = legacy._api("/public/detectors/patterns",
+                                       dict(params,type="bull-flag,bull-pennant,bear-flag"))
                 observed_at = time.time()
                 if data.get("kind")!="patterns" or data.get("timeframe")!=tf:
                     raise ValueError("INVALID_COINBEACON_BOARD")
@@ -429,7 +443,7 @@ def step():
                     # they neither open paper orders nor consume scan capacity.
                     if not found and status not in ("near", "forming"):
                         continue
-                    if not found and (bear_count if kind=="bear-flag" else fresh)>=MAX_NEW_PER_SCAN:
+                    if not found and (bear_count if kind in BEARS else fresh)>=MAX_NEW_PER_SCAN:
                         continue
                     latest={"at_ms":now,"status":status,"position":position,
                             "lower":lower,"upper":upper,
@@ -466,7 +480,7 @@ def step():
                         (ident,sym,tf,kind,now,now,status,obj["entry"],obj["entry_ms"],
                          obj["target"],json.dumps(payload,separators=(",",":"))))
                     db.commit()
-                    if kind == "bear-flag":
+                    if kind in BEARS:
                         bear_count += 1
                         continue  # Research only, never offer to long entry or Telegram
                     fresh+=1
@@ -474,9 +488,14 @@ def step():
                     if inserted.rowcount == 1:
                         try:
                             if tf == "1h" and bull_entry.strategy_enabled({"strategy": bull_entry.BULL_1H_STRATEGY}):
-                                bull_entry.offer(bull_entry.hourly_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
+                                candidate = bull_entry.hourly_candidate(ident,sym,kind,tf,status,position,observed_at)
                             elif tf == "15m" and bull_entry.enabled():
-                                bull_entry.offer(bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at),time.time())
+                                candidate = bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at)
+                            else:
+                                candidate = None
+                            if candidate is not None:
+                                candidate["btc_signal_bar"] = (higher["btc_virtual"] or {}).get("close_ms")
+                                bull_entry.offer(candidate,time.time())
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
                     print("[BULL PATTERN NEW] %s %s %s saved=%s status=%s position=%r" % (sym,tf,kind,ident,status,position),flush=True)
