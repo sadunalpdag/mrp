@@ -7,6 +7,8 @@ from urllib.parse import urlencode
 from urllib.error import HTTPError
 from collections import Counter
 
+MAX_COINS = 25
+usage = Counter()
 STEP = 900000
 DAY = 96 * STEP
 FAPI = 'https://fapi.binance.com'
@@ -24,8 +26,12 @@ api_pause_until = 0
 rank_source = ''
 
 def get_json(url):
+    usage['klines' if '/klines?' in url else 'exchange' if url.startswith(FAPI) else 'ranking'] += 1
     req = Request(url, headers={'User-Agent': 'MRP-market-supertrend/1.0', 'Accept': 'application/json'})
     with urlopen(req, timeout=10) as r:
+        weight = r.headers.get('X-MBX-USED-WEIGHT-1M') if url.startswith(FAPI) else None
+        if weight and weight.isdigit():
+            usage['ip_peak_1m'] = max(usage['ip_peak_1m'],int(weight))
         return json.loads(r.read(4_000_000))
 
 def get_universe():
@@ -65,7 +71,7 @@ def match_universe(markets, exchange):
             used.add(symbol)
     if not result:
         raise ValueError('No matching perpetual contracts')
-    return sorted(result, key=lambda x: x['rank'])
+    return sorted(result, key=lambda x: x['rank'])[:MAX_COINS]
 
 def fetch_bars(symbol, end, n):
     return get_json(FAPI + '/fapi/v1/klines?' + urlencode(dict(symbol=symbol, interval='15m', limit=n, endTime=end-1)))
@@ -126,6 +132,7 @@ def data():
 
 def cycle():
     global universe, rank_ts, retry_at, snapshot, api_pause_until
+    usage.clear()
     now = time.time()
     end = (int((now-8)*1000)//STEP)*STEP
     if now < api_pause_until:
@@ -177,6 +184,7 @@ def cycle():
             events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st['events'] if e['time']>end-DAY)
     with guard:
         snapshot=dict(rows=sorted(events,key=lambda e:(-e['time'],e['rank'])),coins=coins,end=end,rank_ts=rank_ts,rank_source=rank_source,status='partial' if errors else 'ok',errors=errors)
+    print('ST_REST',dict(usage),'errors',errors,flush=True)
     print('supertrend scan:',len(coins),'contracts;',errors,'errors;',len(events),'changes',flush=True)
 
 def run():
