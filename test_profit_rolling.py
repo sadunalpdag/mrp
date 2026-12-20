@@ -109,3 +109,15 @@ class RollingTests(unittest.TestCase):
         self.poll("1209")
         self.assertEqual(self.ctrl.state["completed_cycles"], 3)
         self.assertEqual([x[0] for x in self.b.writes[6:]], ["PUT", "PUT"])
+
+    def test_watch_with_changed_order_keeps_monitoring_but_never_overwrites(self):
+        st = self.ctrl.state
+        st.update(phase="WATCH_EXITS", target="1185", completed_cycles=0,
+                  position_snapshot=self.ctrl._build_snapshot(self.b.positions_data),
+                  one_shot_v2=True, exit_plan=st.pop("carried"))
+        self.b.regular[0]["price"] = "94"
+        self.poll("1190")
+        self.assertEqual(self.ctrl.state["target"], "1196.85")
+        self.poll("1197")
+        self.assertEqual(len(self.b.writes), 6)
+        self.assertIn("LIMIT_PRICE_CHANGED", self.ctrl.state["monitor_error"])
