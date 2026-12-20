@@ -20,7 +20,7 @@ def read_rows():
     for row in rows:
         if len(row)<5 or not row[1]: continue
         vals=[row[i].strip() if i<len(row) else '' for i in cols]
-        if not re.fullmatch('[A-Z0-9]{2,30}',vals[0]) or not re.match(r'^\d{4}-\d\d-\d\d[T ]\d\d:\d\d',vals[3]): continue
+        if not re.fullmatch(r'[^\W_]{2,30}',vals[0]) or not re.match(r'^\d{4}-\d\d-\d\d[T ]\d\d:\d\d',vals[3]): continue
         vals[3]=vals[3][:16].replace('T',' ')
         clean.append([v[:55] or '—' for v in vals])
     if not clean: raise ValueError()
