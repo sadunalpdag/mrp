@@ -674,14 +674,17 @@ class LiveProfitLock:
         if len(matches) != 1:
             raise ValueError("LIMIT_MISSING " + symbol)
         order = matches[0]
+        if D(order["price"]) != D(payload["price"]):
+            raise ValueError("LIMIT_PRICE_CHANGED " + symbol)
+        if D(order["origQty"]) - D(order["executedQty"]) != abs(qty):
+            raise ValueError("LIMIT_REMAINDER_CHANGED " + symbol)
         if (order["symbol"] != symbol or order["positionSide"] != side
                 or order["side"] != ("SELL" if qty > 0 else "BUY")
                 or order["type"] != "LIMIT" or order["timeInForce"] != "GTC"
                 or order["status"] not in ("NEW", "PARTIALLY_FILLED")
                 or (side == "BOTH" and str(order["reduceOnly"]).lower() != "true")
                 or D(order["origQty"]) != D(payload["quantity"])
-                or D(order["origQty"]) - D(order["executedQty"]) != abs(qty)
-                or D(order["price"]) != D(payload["price"])):
+                ):
             raise ValueError("LIMIT_MISMATCH " + symbol)
         return order
 
@@ -709,7 +712,16 @@ class LiveProfitLock:
             key = snap["symbol"], snap["position_side"]
             if key in live and "|".join(key) not in plans:
                 raise ValueError("NO_CONFIRMED_EXIT " + key[0])
-        remaining = self._remaining(plans, live, normal)
+        try:
+            remaining = self._remaining(plans, live, normal)
+        except ValueError as exc:
+            # Previously released cycles need a target even if an old order was
+            # changed outside the bot. Keep its ownership reservation and
+            # require a fresh verification before any exchange mutation.
+            if st["phase"] != "WATCH_EXITS":
+                raise
+            self.ex.log("[PROFIT CARRY REVIEW] " + str(exc)[:80])
+            remaining = dict(plans)
         self._arm_next(equity, instant, remaining)
 
     def _amend_limit(self, key, old, match, normal):
@@ -1026,7 +1038,14 @@ class LiveProfitLock:
                 if st.get("carried"):
                     normal, _ = self._orders()
                     live = normalize_positions(self._positions())
-                    remaining = self._remaining(st["carried"], live, normal)
+                    try:
+                        remaining = self._remaining(st["carried"], live, normal)
+                    except ValueError as exc:
+                        self.ex.log("[PROFIT CARRY REVIEW] " + str(exc)[:80])
+                        if equity >= D(str(st["target"])):
+                            raise
+                        self._alert(str(exc)[:80] + " | Eski LIMIT kontrolü gerekli. Hedef izleniyor.")
+                        remaining = st["carried"]
                     if remaining != st["carried"]:
                         st["carried"] = remaining
                         self._save(st)
