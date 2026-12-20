@@ -164,6 +164,14 @@ class LiveProfitLock:
                      cycle_started_day=instant.astimezone(PARIS).date().isoformat())
         settings = self.ex.state.setdefault("profit_cycle_settings", {})
         settings.pop("pending_target", None)
+        # Observational counters only. Store them atomically with the new target.
+        if st.get("cycle_mode"):
+            day_key=instant.astimezone(PARIS).date().isoformat()
+            counters=dict(self.ex.state.get("report_cycle_days") or {})
+            # Verified Render re-arm history: 47 completed before Paris 20 Dec 2026.
+            counters[day_key]=(max(0,completed-47) if day_key=="2026-12-20"
+                               else int(counters.get(day_key,0))+1)
+            self.ex.state["report_cycle_days"]={k:counters[k] for k in sorted(counters)[-65:]}
         self._save(armed)
         self.next_poll = self.ex.clock() + 120
         self.ex.log("[PROFIT CYCLE RECURRING] target=%s pct=%s completed=%d" %
