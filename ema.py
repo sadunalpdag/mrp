@@ -6336,6 +6336,8 @@ _crash_backoff = 0
 _TG_COMMAND_CONTEXT = threading.local()
 _CRASH_STATE_LOCK = threading.RLock()
 _CRASH_ACTIVE_STATE = None
+# Temporary operator pause. Shared market cache and order management stay active.
+_CRASH_PAPER_PAUSED = os.getenv("CRASH_BOUNCE_PAPER_PAUSED", "1") == "1"
 # Bounded trade-event queue: never block the WebSocket receiver on REST/bootstrap
 # or disk persistence. A full queue is flagged as a tracking gap, not a TP.
 _CRASH_TRADE_BUFFER = deque(maxlen=50000)
@@ -7914,6 +7916,8 @@ class CrashBounceWebSocketCache:
 
 def _crash_enqueue_trade(symbol, price, observed_at, trade_id):
     global _CRASH_TRADE_BUFFER_OVERFLOW
+    if _CRASH_PAPER_PAUSED:
+        return
     with _CRASH_TRADE_BUFFER_LOCK:
         if len(_CRASH_TRADE_BUFFER) == _CRASH_TRADE_BUFFER.maxlen:
             _CRASH_TRADE_BUFFER.clear()
@@ -8760,7 +8764,9 @@ def _crash_bounce_worker():
     # large raw quote JSONL files. Other Crash services, real orders and
     # independent API2 paper tests continue unchanged.
     _CRASH_RISK_RESEARCH = None
-    if os.getenv("CRASH_RISK_V1_ENABLED", "0") == "1":
+    if _CRASH_PAPER_PAUSED:
+        log("[CRASH V2 PAPER] PAUSED | scan, signal and virtual tracking off | shared feeds active")
+    if not _CRASH_PAPER_PAUSED and os.getenv("CRASH_RISK_V1_ENABLED", "0") == "1":
         try:
             from crash_risk_research import RiskResearch
             import websocket
@@ -8836,11 +8842,13 @@ def _crash_bounce_worker():
         except Exception as error:
             log(f'[STRUCTURE MONITOR SETUP] skipped: {type(error).__name__}')
     try:
-        _crash_start_shadow()
+        if not _CRASH_PAPER_PAUSED:
+            _crash_start_shadow()
     except Exception as error:
         log(f'[CRASH DERIVATIVES START ERR] {type(error).__name__}; V2 continues')
     try:
-        _crash_start_ai()
+        if not _CRASH_PAPER_PAUSED:
+            _crash_start_ai()
     except Exception as error:
         log(f'[CRASH AI START ERR] {type(error).__name__}; V2 continues')
     # Operator requested AI Top Gainers completely disabled: no worker,
@@ -8852,26 +8860,28 @@ def _crash_bounce_worker():
             if state is None:
                 state = _crash_load_state()
                 with _CRASH_STATE_LOCK:
-                    _CRASH_ACTIVE_STATE = state
-                _crash_apply_filter_migration(state, time.time())
-                state.setdefault("report", {"last_success_at":time.time()-86400})
-                _crash_save_state(state)
-            # Old candidates must not keep appearing in snapshots or spawn
-            # download work after restarts; this is distinct from real orders.
-            with _CRASH_STATE_LOCK:
-                expired = prune_active_state(state, time.time())
-                if expired:
+                    _CRASH_ACTIVE_STATE = None if _CRASH_PAPER_PAUSED else state
+                if not _CRASH_PAPER_PAUSED:
+                    _crash_apply_filter_migration(state, time.time())
+                    state.setdefault("report", {"last_success_at":time.time()-86400})
                     _crash_save_state(state)
-                    log(f"[CRASH RETENTION] expired={expired}; horizon=24h; exchange_orders_untouched")
-            try:
-                _crash_drain_shadow(state)
+            if not _CRASH_PAPER_PAUSED:
+                # Old candidates must not keep appearing in snapshots or spawn
+                # download work after restarts; this is distinct from real orders.
+                with _CRASH_STATE_LOCK:
+                    expired = prune_active_state(state, time.time())
+                    if expired:
+                        _crash_save_state(state)
+                        log(f"[CRASH RETENTION] expired={expired}; horizon=24h; exchange_orders_untouched")
                 try:
-                    _crash_drain_ai(state)
+                    _crash_drain_shadow(state)
+                    try:
+                        _crash_drain_ai(state)
+                    except Exception as error:
+                        log(f'[CRASH AI DELIVERY ERR] {type(error).__name__}; V2 continues')
+                    _crash_daily_report(state, time.time())
                 except Exception as error:
-                    log(f'[CRASH AI DELIVERY ERR] {type(error).__name__}; V2 continues')
-                _crash_daily_report(state, time.time())
-            except Exception as error:
-                log(f"[CRASH REPORT ERR] {type(error).__name__}: {error}")
+                    log(f"[CRASH REPORT ERR] {type(error).__name__}: {error}")
             # Ten-day research-disk sweep is isolated from scanning/trading and
             # never removes live broker state or an undelivered pending report.
             try:
@@ -8882,7 +8892,7 @@ def _crash_bounce_worker():
                 log(f"[CRASH DISK RETENTION ERR] {type(error).__name__}")
             now = time.time()
             # Recover queued downloads after restart; retain original event cutoffs.
-            for historical in state['history']:
+            for historical in (() if _CRASH_PAPER_PAUSED else state['history']):
                 if (globals().get('_CRASH_SHADOW') is not None and historical.get('v2_sent')
                         and (historical.get('derivatives_shadow') or {}).get('status') == 'PENDING'
                         and now-historical['created_at'] < 86400):
@@ -8922,7 +8932,11 @@ def _crash_bounce_worker():
                         log(f"[CRASH WS METADATA DEFERRED] {type(error).__name__}")
             if market and now-refreshed>7*86400:
                 market = {}
-            if now >= next_scan:
+            if _CRASH_PAPER_PAUSED:
+                if now >= next_scan:
+                    next_scan = now + CRASH_BOUNCE_SCAN_SECONDS
+                    _CRASH_WS_CACHE.flush()
+            elif now >= next_scan:
                 next_scan = now + CRASH_BOUNCE_SCAN_SECONDS
                 with _CRASH_STATE_LOCK:
                     if market:
