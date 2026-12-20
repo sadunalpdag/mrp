@@ -8994,7 +8994,7 @@ def start_crash_bounce_alerts():
 # ===================== TELEGRAM HELPERS =====================
 
 def tg_send(t, source=None):
-    if CRASH_BOUNCE_ONLY_TELEGRAM and source not in ("CRASH_BOUNCE", "BTC_ST15") and not getattr(_TG_COMMAND_CONTEXT, "active", False):
+    if CRASH_BOUNCE_ONLY_TELEGRAM and source not in ("CRASH_BOUNCE", "BTC_ST15", "BYBIT_ST25") and not getattr(_TG_COMMAND_CONTEXT, "active", False):
         return False
     if not BOT_TOKEN or not CHAT_ID: return False
     try:
@@ -16112,6 +16112,7 @@ def main():
     # REST cooldown applies only to metadata/history; WS may start immediately.
     try:
         import threading as _st_threading
+        _st_threading.Thread(target=_bybit25_watch, daemon=True, name="bybit-st25-notify").start()
         _st_threading.Thread(target=_btc_st_watch, daemon=True, name="btc-st15").start()
         _st_threading.Thread(target=_btc_higher_watch, daemon=True, name="btc-higher").start()
         from supertrend_paper import run as _st_run
@@ -16323,6 +16324,71 @@ def _btc_higher_watch():
         delay = (now//3600000+1)*3600+6-time.time()
         time.sleep(max(1,min(90,delay)))
 
+
+
+def _bybit25_notify(db, data, end):
+    import re
+    from datetime import datetime, timezone, timedelta
+    if data.get('source') != 'Bybit' or data.get('end') != end:
+        raise ValueError('Stale feed')
+    coins = data['coins']
+    if not 1 <= len(coins) <= 25:
+        raise ValueError('Incomplete universe')
+    known = {c['symbol']:c for c in coins if re.fullmatch(r'[^\W_]{1,30}USDT',c['symbol'])}
+    if len(known) != len(coins):
+        raise ValueError('Invalid universe')
+    changes = {}
+    for row in data['rows']:
+        if row.get('time') != end:
+            continue
+        sym = row['symbol']
+        old, new = row['from'], row['to']
+        if sym in known and {old,new} == {'BUY','SELL'} and known[sym]['side']==new:
+            changes[sym] = (old,new)
+    with db:
+        db.execute('delete from delivered where bar < ?', (end-7*86400000,))
+        pending = [s for s in sorted(changes,key=lambda s:known[s]['rank'])
+                   if db.execute('insert or ignore into delivered values (?,?)',(end,s)).rowcount]
+    if pending:
+        stamp=datetime.fromtimestamp(end/1000,timezone(timedelta(hours=3))).strftime('%d.%m.%Y %H:%M')
+        lines=[f'Bybit İlk 25 | Supertrend 15 dk',f'{stamp} TSİ · Mum kapanışı']
+        for sym in pending:
+            old,new=changes[sym]
+            lines.append(('🟢' if new=='BUY' else '🔴')+f' {sym}  {old} → {new}')
+        sent=tg_send('\n'.join(lines),source='BYBIT_ST25')
+        log(f'[BYBIT ST25] bar={end} changes={len(pending)} telegram={sent}')
+        if not sent:
+            with db:
+                db.executemany('delete from delivered where bar=? and symbol=?',[(end,s) for s in pending])
+            return False
+    return data.get('status')=='ok' and not data.get('errors')
+
+
+def _bybit25_watch():
+    import os, sqlite3, time, requests
+    os.makedirs(DATA_DIR,exist_ok=True)
+    db=sqlite3.connect(os.path.join(DATA_DIR,'bybit25_notify.sqlite'))
+    db.execute('create table if not exists delivered (bar integer, symbol text, primary key(bar,symbol))')
+    log('[BYBIT ST25] Telegram monitor started | closed candles only')
+    while True:
+        now=time.time()
+        end=int(now//900)*900000
+        # First eligible close after the operator requested notifications.
+        if end < 1797795900000 or now-end/1000 < 12:
+            time.sleep(max(1,min(60,max(1797795900,end/1000)+12-now)))
+            continue
+        try:
+            r=requests.get('https://mrp-pattern-feed.onrender.com/supertrend',timeout=(6,75),allow_redirects=False)
+            r.raise_for_status()
+            if int(time.time()//900)*900000 != end:
+                continue
+            if _bybit25_notify(db,r.json(),end):
+                log(f'[BYBIT ST25] checked bar={end}')
+                time.sleep(max(1,end/1000+912-time.time()))
+                continue
+        except Exception as exc:
+            log(f'[BYBIT ST25] feed error {type(exc).__name__}')
+        time.sleep(45)
 
 def _btc_st_watch():
     import sqlite3, time, requests, os
