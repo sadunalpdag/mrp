@@ -131,6 +131,10 @@ class LiveProfitLock:
         if prior_exit_ids.intersection(open_ids):
             self.ex.log("[PROFIT CYCLE RECURRING] previous exits still active; rearm deferred")
             return False
+        return self._arm_next(equity, instant, {})
+
+    def _arm_next(self, equity, instant, carried):
+        st = self.state
         cfg = self.cycle_settings()
         pct = D(cfg["pct"])
         start = D(cfg["initial_target"])
@@ -153,7 +157,7 @@ class LiveProfitLock:
                     "cashflow_seen", "cashflow_total"):
             if key in st:
                 armed[key] = st[key]
-        armed.update(target=str(next_target), reference=str(previous_target),
+        armed.update(carried=carried, target=str(next_target), reference=str(previous_target),
                      cycle_mode=True, completed_cycles=completed,
                      last_completed_target=(str(previous_target)
                                             if st.get("cycle_mode") else None),
@@ -660,16 +664,90 @@ class LiveProfitLock:
         """Symbols reserved by this exact snapshot; never attach new entries."""
         st = self.state or {}
         if not st.get("one_shot_v2") or st.get("phase") not in ("CLOSING", "WATCH_EXITS"):
-            return set()
+            return {key.split("|")[0] for key in st.get("carried", {})}
         return {p["symbol"] for p in st.get("position_snapshot", [])}
 
-    def _one_shot_close(self):
+    def _verify_limit(self, key, attempt, qty, normal):
+        symbol, side = key.split("|")
+        payload = attempt["payload"]
+        matches = [o for o in normal if o.get("clientOrderId") == attempt["id"]]
+        if len(matches) != 1:
+            raise ValueError("LIMIT_MISSING " + symbol)
+        order = matches[0]
+        if (order["symbol"] != symbol or order["positionSide"] != side
+                or order["side"] != ("SELL" if qty > 0 else "BUY")
+                or order["type"] != "LIMIT" or order["timeInForce"] != "GTC"
+                or order["status"] not in ("NEW", "PARTIALLY_FILLED")
+                or (side == "BOTH" and str(order["reduceOnly"]).lower() != "true")
+                or D(order["origQty"]) != D(payload["quantity"])
+                or D(order["origQty"]) - D(order["executedQty"]) != abs(qty)
+                or D(order["price"]) != D(payload["price"])):
+            raise ValueError("LIMIT_MISMATCH " + symbol)
+        return order
+
+    def _remaining(self, plans, live, normal):
+        remaining = {}
+        for key, attempt in plans.items():
+            qty = live.get(tuple(key.split("|")))
+            if qty is None:
+                if any(o.get("clientOrderId") == attempt["id"] for o in normal):
+                    raise ValueError("FLAT_WITH_OPEN_LIMIT " + key)
+                continue
+            self._verify_limit(key, attempt, qty, normal)
+            remaining[key] = attempt
+        flat = {key.split("|")[0] for key in plans} - {symbol for symbol, side in live}
+        for order in self.ex.state["orders"].values():
+            if order.get("symbol") in flat and order.get("phase") in ("PROTECTED", "TP_UNKNOWN"):
+                order.update(phase="CLOSED_EXTERNALLY", flat_confirmed_at=self.ex.clock(),
+                             close_verification="PROFIT_ONE_SHOT_LIVE_FLAT")
+        return remaining
+
+    def _roll_confirmed(self, equity, instant, normal, live):
+        st = self.state
+        plans = st.get("exit_plan", {})
+        for snap in st["position_snapshot"]:
+            key = snap["symbol"], snap["position_side"]
+            if key in live and "|".join(key) not in plans:
+                raise ValueError("NO_CONFIRMED_EXIT " + key[0])
+        remaining = self._remaining(plans, live, normal)
+        self._arm_next(equity, instant, remaining)
+
+    def _amend_limit(self, key, old, match, normal):
+        from crash_night import rounded
+        qty = D(match["positionAmt"])
+        order = self._verify_limit(key, old, qty, normal)
+        symbol = order["symbol"]
+        info = self.ex.broker.info(symbol, budget_priority="protect")
+        tick = next(D(f["tickSize"]) for f in info["filters"]
+                    if f["filterType"] == "PRICE_FILTER")
+        price = rounded(D(match["markPrice"]), tick, up=qty > 0)
+        if not price.is_finite() or price <= 0:
+            raise ValueError("INVALID_AMEND_PRICE")
+        plan = self.state["exit_plan"]
+        if price == D(order["price"]):
+            plan[key] = old
+            self._save(self.state)
+            return
+        # Keep original total quantity including prior fills. Never cancel and
+        # replace on timeout. A subsequent poll must verify the amended price.
+        plan[key] = dict(old, payload=dict(old["payload"], price=str(price)),
+                         status="UNKNOWN")
+        self._save(self.state)
+        self.ex.broker.request("PUT", "/fapi/v1/order", {
+            "symbol": symbol, "origClientOrderId": old["id"],
+            "side": order["side"], "quantity": order["origQty"], "price": str(price)})
+        plan[key]["status"] = "SENT"
+        self._save(self.state)
+
+    def _one_shot_close(self, equity, instant):
         """Finish the frozen target-time exit plan, never sweep new manual orders."""
         st = self.state
         self._block()
         positions = normalize_positions(self._positions())
         normal, algo = self._orders()
-        initial_ids = set(st.get("initial_order_ids") or [])
+        carried = st.get("carried", {})
+        keep = {a["id"] for a in carried.values()}
+        initial_ids = set(st.get("initial_order_ids") or []) - keep
         # Only the orders present when the target fired may be cancelled.
         for order in normal + algo:
             cid = str(order.get("clientOrderId") or order.get("clientAlgoId") or "")
@@ -716,7 +794,7 @@ class LiveProfitLock:
             unexpected = [o for o in normal + algo
                           if o.get("symbol") == symbol and
                           str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
-                          not in {x.get("id") for x in planned.values()}]
+                          not in (keep | {x.get("id") for x in planned.values()})]
             if unexpected:
                 self._alert("Kapanış öncesinde " + symbol +
                             " üzerinde yeni emir var. Müdahale edilmedi; kontrol gerekli.")
@@ -727,7 +805,11 @@ class LiveProfitLock:
                           D(str(p.get("positionAmt", "0"))) == qty), None)
             if match is None:
                 return
-            self._exit_one(snap, match)
+            name = "|".join(key)
+            if name in carried:
+                self._amend_limit(name, carried[name], match, normal)
+            else:
+                self._exit_one(snap, match)
         # Require confirmed live exchange acknowledgement for every still-open snapshot.
         normal, algo = self._orders()
         seen = {str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
@@ -737,10 +819,19 @@ class LiveProfitLock:
             key = snap["symbol"] + "|" + snap["position_side"]
             if (snap["symbol"], snap["position_side"]) in live:
                 attempt = planned.get(key)
+                if attempt and attempt.get("status") == "UNKNOWN" and attempt["id"] in seen:
+                    self._verify_limit(key, attempt, live[(snap["symbol"], snap["position_side"])], normal)
+                    attempt["status"] = "SENT"
+                    self._save(st)
                 if not attempt or attempt.get("status") != "SENT" or attempt["id"] not in seen:
                     self._alert("Kapanış LIMIT emri doğrulanamadı: " + snap["symbol"] +
                                 ". Kilit korunuyor; tekrar emir yok.")
                     return
+        if st.get("cycle_mode") and self.cycle_settings()["enabled"]:
+            self._roll_confirmed(equity, instant, normal, live)
+            if not self.ex.state.get("paused") and not self.ex.state.get("halt"):
+                self.ex.enabled.set()
+            return
         st["phase"] = "WATCH_EXITS"
         st["one_shot_released_at"] = self.ex.clock()
         self._save(st)
@@ -780,6 +871,10 @@ class LiveProfitLock:
                         order["close_verification"] = "PROFIT_ONE_SHOT_LIVE_FLAT"
                         order["flat_confirmed_at"] = self.ex.clock()
                 self.ex.save()
+        if (not all_done and st.get("phase") == "WATCH_EXITS" and st.get("cycle_mode")
+                and st.get("one_shot_v2") and self.cycle_settings()["enabled"]):
+            self._roll_confirmed(equity, instant, normal, live)
+            return
         if all_done:
             if st.get("phase") != "DONE_DAY":
                 st["phase"] = "DONE_DAY"
@@ -928,6 +1023,13 @@ class LiveProfitLock:
                 else:
                     self.ex.log("[PROFIT CYCLE] re-arm deferred: prior exits still active")
             if st["phase"] == "WAIT_TARGET":
+                if st.get("carried"):
+                    normal, _ = self._orders()
+                    live = normalize_positions(self._positions())
+                    remaining = self._remaining(st["carried"], live, normal)
+                    if remaining != st["carried"]:
+                        st["carried"] = remaining
+                        self._save(st)
                 # Confirm a potential hit with a fresh account observation.
                 # Only legacy adjusted targets require fresh income reconciliation.
                 if equity >= D(str(st["target"])):
@@ -966,7 +1068,12 @@ class LiveProfitLock:
                                for o in regular + algo]
                         if any(not x for x in ids):
                             raise ValueError("INITIAL_ORDER_ID_MISSING")
-                        new["initial_order_ids"] = ids
+                        keep = {a["id"] for a in st.get("carried", {}).values()}
+                        reserved = self.closing_symbols()
+                        if any(o.get("symbol") in reserved and o.get("clientOrderId") not in keep
+                               for o in regular + algo):
+                            raise ValueError("CONFLICT_ON_CARRIED_SYMBOL")
+                        new["initial_order_ids"] = [cid for cid in ids if cid not in keep]
                         new["one_shot_v2"] = True
                     new["cycle_id"] = str(int(self.ex.clock() * 1000))
                     self._save(new)
@@ -974,13 +1081,13 @@ class LiveProfitLock:
                                 "Yeni alımlar kilitlendi.")
                     # Dispatch once in the trigger poll, after persisting the frozen plan.
                     if new["phase"] == "CLOSING" and new.get("one_shot_v2"):
-                        self._one_shot_close()
+                        self._one_shot_close(equity, instant)
                 elif new != st:
                     self._save(new)
                 return
             if st["phase"] == "CLOSING":
                 if st.get("one_shot_v2"):
-                    self._one_shot_close()
+                    self._one_shot_close(equity, instant)
                 else:
                     # Legacy persisted cycles have no immutable initial-order IDs.
                     # Never sweep account-wide orders or attach newer positions.
