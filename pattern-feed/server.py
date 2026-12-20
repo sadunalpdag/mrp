@@ -2,6 +2,7 @@ import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
 from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import supertrend
 
 lock=threading.Lock()
 expires=0
@@ -43,10 +44,39 @@ def read_daily():
     if not clean: raise ValueError()
     return json.dumps(dict(rows=sorted(clean,reverse=True),ts=int(time.time())),ensure_ascii=False).encode()
 
+direction_lock=threading.Lock()
+direction_cache=None
+direction_until=0
+def read_direction():
+    args=urlencode(dict(tqx='out:csv',sheet='BTCUSDT 15 dk',range='A1:AD2',headers='1'))
+    url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
+    with urlopen(url,timeout=15) as result:
+        rows=csv.reader(io.StringIO(result.read(30000).decode('utf-8-sig')))
+    header=next(rows)
+    if header[0].strip()!='Kapanış (TSİ)' or header[29].strip()!='Sanal yön':
+        raise ValueError('Unexpected direction header')
+    row=next(rows)
+    ts,side=row[0].strip(),row[29].strip()
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d',ts) or side not in ('Bekle','Yukarı','Aşağı'):
+        raise ValueError('Invalid direction')
+    return json.dumps(dict(time=ts,direction=side),ensure_ascii=False).encode()
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
-        global expires,cache,daily_cache,daily_until
+        global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
+        elif self.path=='/supertrend':
+            data=supertrend.data()
+        elif self.path=='/direction':
+            with direction_lock:
+                if time.time()>direction_until:
+                    try:
+                        direction_cache=read_direction()
+                        direction_until=time.time()+45
+                    except Exception as err:
+                        print('direction:',type(err).__name__,flush=True)
+                        direction_until=time.time()+15
+                data=direction_cache
         elif self.path=='/daily':
             with lock:
                 if time.time()>daily_until:
@@ -76,4 +106,5 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(data or b'{}')
 
 if __name__=='__main__':
+    threading.Thread(target=supertrend.run,daemon=True,name='supertrend-scanner').start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),API).serve_forever()
