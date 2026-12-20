@@ -48,7 +48,7 @@ ethPanel.querySelector('h1').firstChild.nodeValue='ETH'
 ethPanel.querySelector('.directionCard span').firstChild.nodeValue='ETH sanal yön'
 ethPanel.querySelector('#directionSide').id='ethSide'
 ethPanel.querySelector('#directionTime').id='ethTime'
-ethPanel.querySelectorAll('strong,em,aside + small,main p:last-child,main aside small,#ethTime,footer span').forEach(el=>{el.textContent='—';el.className=''})
+ethPanel.querySelectorAll('strong,em,aside + small,main p:last-child,main aside small,#ethTime,footer > span').forEach(el=>{el.textContent='—';el.className=''})
 ethPanel.querySelectorAll('main div').forEach(el=>el.replaceChildren())
 btcPanel.after(ethPanel)
 function ethDirection(a,b,rows){
