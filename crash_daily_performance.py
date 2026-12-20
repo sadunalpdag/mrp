@@ -28,7 +28,7 @@ HEADERS = [
     "İlk örnek (Paris)", "Son örnek (Paris)", "Günün veri durumu",
     "Gerçek dolan giriş", "Gerçek TP (borsa onaylı)", "Haricen kapanan",
     "Gerçek açık / TP belirsiz", "Gerçek TP payı % (sonuçlanan)",
-    "Not",
+    "Not", "Günlük döngü",
 ]
 
 
@@ -229,6 +229,15 @@ def update(directory, tickers, executor, now):
     if changed:
         _store(path, days)
     rows = [HEADERS]
+    state=getattr(executor,'state',{}) or {}
+    counters=dict(state.get('report_cycle_days') or {})
+    live=state.get('profit_lock_live') or {}
+    if live.get('cycle_started_day')=='2026-12-20' and live.get('completed_cycles',0)>=49:
+        counters.setdefault('2026-12-20',int(live['completed_cycles'])-47)
+    elif live.get('cycle_started_day','')>'2026-12-20':
+        counters.setdefault('2026-12-20',2)
+    if live.get('cycle_mode') and today>'2026-12-20':
+        counters.setdefault(today,0)
     for key in sorted(days, reverse=True):
         day = days[key]
         first, peak, last = (_decimal(day.get(name)) for name in
@@ -266,6 +275,7 @@ def update(directory, tickers, executor, now):
             + (" Bugün gerçek sermaye bazına geçildi; ilk örnek geçiş saatinden itibaren."
                if day.get("prior_observation") else "")
             + " Eksik saatler tahmin edilmedi.",
+            counters.get(key,""),
         ])
     return rows
 
