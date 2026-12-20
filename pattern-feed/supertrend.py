@@ -1,4 +1,7 @@
 import json
+import re
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 import math
 import threading
 import time
@@ -25,14 +28,64 @@ retry_at = 0
 api_pause_until = 0
 rank_source = ''
 
+blocked = {}
+
+def log_failure(endpoint, err):
+    now = time.time()
+    status = getattr(err, 'code', None)
+    headers = getattr(err, 'headers', None) or {}
+    retry = headers.get('Retry-After', '')
+    delay = 0
+    if retry:
+        try:
+            delay = int(retry) if retry.isdigit() else math.ceil(parsedate_to_datetime(retry).timestamp()-now)
+        except (ValueError, TypeError, OverflowError):
+            pass
+    body = {}
+    if isinstance(err, HTTPError):
+        try:
+            payload = json.loads(err.read(8192))
+            if isinstance(payload, dict):
+                body = payload
+        except Exception:
+            pass
+        finally:
+            err.close()
+    msg = str(body.get('msg',body.get('message',body.get('error',''))))
+    match = re.search(r'banned until\s+(\d{10,13})',msg,re.I)
+    until = int(match[1]) if match else 0
+    if until > 10**11:
+        until /= 1000
+    host = endpoint.split('/')[0]
+    if status in (418,429,451) or delay > 0 or until > now:
+        floor = 900 if status==418 and delay<=0 and until<=now else 300
+        blocked[host] = max(blocked.get(host,0),now+floor,now+delay,until+2)
+    # Never log request queries, raw response bodies, credentials or network addresses.
+    reason = next((label for token,label in [('banned','ip_banned'),('too many requests','too_many_requests'),
+        ('rate limit','rate_limit'),('restricted location','location_restricted'),('invalid symbol','invalid_symbol')]
+        if token in msg.lower()),type(err).__name__)
+    weight = headers.get('X-MBX-USED-WEIGHT-1M','')
+    code = body.get('code')
+    print('ST_HTTP',json.dumps(dict(endpoint=endpoint,status=status,code=code if isinstance(code,int) else None,
+        reason=reason,weight_1m=int(weight) if weight.isdigit() else None,retry_sec=max(0,delay) or None,
+        ban_until_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(until)) if until else None,
+        wait_sec=max(0,math.ceil(blocked.get(host,0)-now)),calls=dict(usage))),flush=True)
+
 def get_json(url):
+    parts = urlsplit(url)
+    if time.time() < blocked.get(parts.hostname,0):
+        raise RuntimeError('cooldown')
     usage['klines' if '/klines?' in url else 'exchange' if url.startswith(FAPI) else 'ranking'] += 1
     req = Request(url, headers={'User-Agent': 'MRP-market-supertrend/1.0', 'Accept': 'application/json'})
-    with urlopen(req, timeout=10) as r:
-        weight = r.headers.get('X-MBX-USED-WEIGHT-1M') if url.startswith(FAPI) else None
-        if weight and weight.isdigit():
-            usage['ip_peak_1m'] = max(usage['ip_peak_1m'],int(weight))
-        return json.loads(r.read(4_000_000))
+    try:
+        with urlopen(req, timeout=10) as r:
+            weight = r.headers.get('X-MBX-USED-WEIGHT-1M') if url.startswith(FAPI) else None
+            if weight and weight.isdigit():
+                usage['ip_peak_1m'] = max(usage['ip_peak_1m'],int(weight))
+            return json.loads(r.read(4_000_000))
+    except Exception as err:
+        log_failure(parts.hostname+parts.path,err)
+        raise
 
 def get_universe():
     global rank_source
@@ -135,7 +188,7 @@ def cycle():
     usage.clear()
     now = time.time()
     end = (int((now-8)*1000)//STEP)*STEP
-    if now < api_pause_until:
+    if now < max(api_pause_until,blocked.get('fapi.binance.com',0)):
         return
     if not universe or now-rank_ts >= 3600:
         if now >= retry_at:
@@ -149,7 +202,9 @@ def cycle():
             except Exception as err:
                 retry_at = now+300
                 print('supertrend ranking:',type(err).__name__,getattr(err,'code',''),flush=True)
-    if not universe:
+    if not universe or time.time() < blocked.get('fapi.binance.com',0):
+        if universe:
+            return
         with guard:
             snapshot = dict(rows=[],coins=[],end=0,rank_ts=0,status='ranking_unavailable',errors=0)
         return
@@ -168,11 +223,7 @@ def cycle():
             print('supertrend candles:',s,err.code,flush=True)
             if err.code in (418,429,451):
                 paused = True
-                try:
-                    delay = int(err.headers.get('Retry-After','300'))
-                except (TypeError,ValueError):
-                    delay = 300
-                api_pause_until = time.time() + max(300,delay)
+                api_pause_until = blocked.get('fapi.binance.com',time.time()+300)
         except Exception as err:
             errors += 1
             print('supertrend candles:',s,type(err).__name__,flush=True)
@@ -188,6 +239,9 @@ def cycle():
     print('supertrend scan:',len(coins),'contracts;',errors,'errors;',len(events),'changes',flush=True)
 
 def run():
+    # Respect the previous scan's pending cooldown across this rollout.
+    while time.time() < 1797795026:
+        time.sleep(2)
     while True:
         try:
             cycle()
