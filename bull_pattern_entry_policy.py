@@ -5,6 +5,8 @@ import math
 import re
 from decimal import Decimal
 
+BYBIT25 = "BYBIT_ST25_15M_V1"
+BYBIT25_ENABLED = True
 LIVE_BULL_PATTERNS = ("bull-flag", "bull-pennant")
 BULL_REAL_TRADING_ENABLED = 1
 STRATEGY = "BULL_FLAG_15M_V1"
@@ -22,6 +24,8 @@ def enabled():
 
 def strategy_enabled(record):
     strategy = record.get("strategy") if isinstance(record, dict) else None
+    if strategy == BYBIT25:
+        return BYBIT25_ENABLED is True
     if strategy == BULL_1H_STRATEGY:
         return (type(BULL_1H_REAL_TRADING_ENABLED) is int
                 and BULL_1H_REAL_TRADING_ENABLED == 1)
@@ -106,6 +110,16 @@ def _btc_block(record):
 
 def fraction(record, now):
     # The executor calls this again immediately before broker.buy.
+    if isinstance(record,dict) and record.get('strategy') == BYBIT25:
+        t = record.get('created_at')
+        s = record.get('symbol')
+        if (not strategy_enabled(record) or type(t) is not int or t%900 or not 0 <= now-t <= 120
+                or not isinstance(s,str) or not re.fullmatch(r'[A-Z0-9]{1,30}USDT',s)
+                or record.get('signal_id') != f'st25:{t}:{s}'
+                or record.get('initial_status')!='SELL_TO_BUY' or record.get('tf')!='15m'
+                or record.get('source')!='Bybit' or record.get('initial_position')!=0.2):
+            return None
+        return Decimal('0.2')
     if _btc_block(record):
         return None
     return _formation_fraction(record, now)
