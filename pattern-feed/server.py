@@ -30,19 +30,34 @@ def read_rows():
 daily_cache=None
 daily_until=0
 def read_daily():
-    args=urlencode(dict(tqx='out:csv',sheet='Günlük Performans',range='A1:S31',headers='1'))
+    args=urlencode(dict(tqx='out:csv',sheet='Günlük Performans',range='A1:U31',headers='1'))
     url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
     with urlopen(url,timeout=15) as result:
         rows=csv.reader(io.StringIO(result.read(250000).decode('utf-8-sig')))
     header=next(rows)
     if header[0]!='Tarih (Paris)' or header[3]!='Son gözlenen sermaye USDT' or header[14]!='Gerçek dolan giriş': raise ValueError()
     clean=[]
+    counts={}
     for row in rows:
         if not row or not re.fullmatch(r'\d{4}-\d\d-\d\d',row[0]): continue
+        if len(header)>20 and header[20]=='Günlük döngü' and len(row)>20 and row[20].isdigit():
+            counts[row[0]]=int(row[20])
         row=(row+['']*19)[:19]
         clean.append([v.strip()[:48] or '—' for v in row])
     if not clean: raise ValueError()
-    return json.dumps(dict(rows=sorted(clean,reverse=True),ts=int(time.time())),ensure_ascii=False).encode()
+    cycle={}
+    try:
+        args=urlencode(dict(tqx='out:csv',sheet='BOT_STATUS',range='D16:E22',headers='1'))
+        with urlopen('https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args,timeout=12) as result:
+            labels=dict(csv.reader(io.StringIO(result.read(16000).decode('utf-8-sig'))))
+        target=labels['Takip edilen hedef'].replace(' USDT','').replace(',','.')
+        total=labels['Tamamlanan dongu']
+        pct=labels['Bir sonraki hedef artis orani']
+        if total.isdigit() and re.fullmatch(r'\d+(\.\d+)?',target) and re.fullmatch(r'%[0-9.,]+',pct):
+            cycle=dict(total=int(total),target=float(target),pct=pct)
+    except Exception as err:
+        print('ST_CYCLE',type(err).__name__,flush=True)
+    return json.dumps(dict(rows=sorted(clean,reverse=True),counts=counts,cycle=cycle,ts=int(time.time())),ensure_ascii=False).encode()
 
 direction_lock=threading.Lock()
 direction_cache=None
