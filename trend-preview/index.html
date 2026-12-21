@@ -181,9 +181,11 @@ async function refreshPatterns(){
   for(const row of rows){
    if(row.length!==9)throw Error()
    const tr=document.createElement('tr')
-   for(const v of row){
+   const frame=Object.values(frameOptions).find(([tf])=>tf===String(row[2]).trim().toLowerCase())
+   for(const [i,v] of row.entries()){
     const td=document.createElement('td')
-    td.textContent=v
+    if(i===0&&frame)td.append(chartLink(v,frame))
+    else td.textContent=v
     td.className=['BUY','Yukarı'].includes(v)?'b':['SELL','Aşağı'].includes(v)?'s':v==='Bekle'?'wait':''
     tr.append(td)
    }
@@ -238,19 +240,20 @@ window.addEventListener('online',dailyReport)
 
 
 const marketFmt=new Intl.DateTimeFormat('tr-TR',{timeZone:'Europe/Istanbul',dateStyle:'short',timeStyle:'short'})
-function chartLink(symbol){
- const pair=String(symbol).toUpperCase()
+function chartLink(symbol,frame=activeFrame){
+ const name=String(symbol).trim().toUpperCase()
+ const pair=name.endsWith('USDT')?name:name+'USDT'
  const overrides={}
  const ticker=overrides[pair]||pair
  const link=document.createElement('a')
  const url=new URL('https://tr.tradingview.com/chart/tg7dKiam/')
  url.searchParams.set('symbol','BINANCE:'+ticker+'.P')
- url.searchParams.set('interval',({'15m':'15','1h':'60','4h':'240','1d':'1D'})[activeFrame[0]])
+ url.searchParams.set('interval',({'15m':'15','1h':'60','4h':'240','1d':'1D'})[frame[0]])
  link.href=url.href
  link.target='_blank'
  link.rel='noopener noreferrer'
  link.textContent=symbol
- link.title='TradingView · Binance '+ticker+'.P · '+activeFrame[1]
+ link.title='TradingView · Binance '+ticker+'.P · '+frame[1]
  link.style.cssText='display:inline-flex;align-items:center;min-height:44px;color:#78cdff;text-decoration:underline;text-underline-offset:4px'
  return link
 }
