@@ -12,7 +12,8 @@ from collections import Counter
 
 MAX_COINS = 25
 usage = Counter()
-STEP = 900000
+FRAME, INTERVAL, STEP = '15m', '15', 900000
+leader = None
 DAY = 96 * STEP
 import socket, ssl, os, base64, hashlib, select, struct, random
 API = 'https://api.bybit.com/v5/market/'
@@ -142,7 +143,7 @@ def match_universe(markets, exchange):
 
 
 def fetch_bars(symbol,end,n):
-    payload=get_json(API+'kline?'+urlencode(dict(category='linear',symbol=symbol,interval='15',end=end-1,limit=n)))
+    payload=get_json(API+'kline?'+urlencode(dict(category='linear',symbol=symbol,interval=INTERVAL,end=end-1,limit=n)))
     if payload['result']['symbol']!=symbol:
         raise ValueError('Symbol mismatch')
     return [[int(b[0]),b[1],b[2],b[3],b[4],b[5],int(b[0])+STEP-1]
@@ -280,7 +281,7 @@ def publish(connected):
     state='ranking_unavailable' if not coins else 'ok' if connected and not errors else 'partial'
     with guard:
         snapshot=dict(rows=sorted(events,key=lambda e:(-e['time'],e['rank'])),coins=coins,end=end if coins else 0,
-            rank_ts=rank_ts,rank_source=rank_source,status=state,errors=errors,ws=connected,source='Bybit')
+            tf=FRAME,rank_ts=rank_ts,rank_source=rank_source,status=state,errors=errors,ws=connected,source='Bybit')
 
 def repair(target):
     for coin in universe:
@@ -300,7 +301,7 @@ def repair(target):
 
 def apply_message(msg,symbols):
     topic=msg.get('topic','')
-    if not topic.startswith('kline.15.'):
+    if not topic.startswith(f'kline.{INTERVAL}.'):
         return False
     s=topic.split('.',2)[2]
     if s not in symbols:
@@ -321,7 +322,7 @@ def apply_message(msg,symbols):
 def listen(sock,refresh_at):
     handshake(sock)
     symbols={c['symbol'] for c in universe}
-    send(sock,dict(op='subscribe',args=['kline.15.'+s for s in sorted(symbols)]))
+    send(sock,dict(op='subscribe',args=[f'kline.{INTERVAL}.'+s for s in sorted(symbols)]))
     last=ping=started=time.monotonic()
     ready=False
     seen=set()
@@ -354,7 +355,7 @@ def listen(sock,refresh_at):
             ready=True
             publish(True)
             print('ST_WS Bybit subscribed',len(symbols),flush=True)
-        if msg.get('topic','').startswith('kline.15.'):
+        if msg.get('topic','').startswith(f'kline.{INTERVAL}.'):
             symbol=msg['topic'].split('.',2)[2]
             if symbol in symbols and symbol not in seen:
                 seen.add(symbol)
@@ -372,9 +373,17 @@ def run():
     while True:
         if time.time()>=refresh_at:
             try:
-                new,source=get_universe()
-                universe,rank_source,rank_ts=new,source,int(time.time())
-                refresh_at=rank_ts+REFRESH
+                if leader is None:
+                    new,source=get_universe()
+                    universe,rank_source,rank_ts=new,source,int(time.time())
+                    refresh_at=rank_ts+REFRESH
+                else:
+                    if not leader.universe:
+                        time.sleep(3)
+                        continue
+                    new=universe=leader.universe
+                    rank_source,rank_ts=leader.rank_source,leader.rank_ts
+                    refresh_at=max(time.time()+60,rank_ts+REFRESH+10)
                 for s in set(states)-{c['symbol'] for c in new}:
                     del states[s]
             except Exception as err:
