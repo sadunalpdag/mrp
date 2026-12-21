@@ -16394,17 +16394,32 @@ def bybit25_candidates(data, end, now):
             result.append((coin['rank'],sym))
     return sorted(result)
 
+import threading as _st25_threads
+_st25_lock = _st25_threads.Lock()
+_st25_claims = {}
+
 def _bybit25_offer(data,end):
     import time
     import bull_pattern_entry_policy as policy
     executor=globals().get('_CRASH_NIGHT')
     if executor is None or not policy.BYBIT25_ENABLED or end//1000 < executor.started:
         return
+    tf=data.get('tf','15m')
+    if tf not in policy.BYBIT25_RULES:
+        return
+    seconds,divisor=policy.BYBIT25_RULES[tf]
+    if end%(seconds*1000):
+        return
     for rank,symbol in bybit25_candidates(data,end,time.time()):
         t=end//1000
         record=dict(strategy=policy.BYBIT25,symbol=symbol,created_at=t,source='Bybit',
-                    tf='15m',signal_id=f'st25:{t}:{symbol}',initial_status='SELL_TO_BUY',initial_position=0.2)
-        accepted=executor.submit_bull(record)
+                    tf=tf,signal_id=f'st25:{t}:{symbol}',initial_status='SELL_TO_BUY',initial_position=1/divisor)
+        with _st25_lock:
+            if _st25_claims.get(symbol,0)>=end:
+                continue
+            accepted=executor.submit_bull(record)
+            if accepted:
+                _st25_claims[symbol]=end
         log(f'[BYBIT ST25 ENTRY] {symbol} bar={end} queued={accepted}')
 
 def _bybit25_watch(tf="15m"):
@@ -16435,7 +16450,7 @@ def _bybit25_watch(tf="15m"):
             data=r.json()
             if data.get('tf','15m')!=tf:
                 raise ValueError('Wrong timeframe')
-            if tf=='15m' and offered!=end and data.get('end')==end and data.get('status')=='ok' and data.get('ws') is True:
+            if tf!='1d' and offered!=end and data.get('end')==end and data.get('status')=='ok' and data.get('ws') is True:
                 offered=end
                 try:
                     _bybit25_offer(data,end)
