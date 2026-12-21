@@ -18,7 +18,7 @@ DAY = 96 * STEP
 import socket, ssl, os, base64, hashlib, select, struct, random
 API = 'https://api.bybit.com/v5/market/'
 WS_HOST = 'stream.bybit.com'
-REFRESH = 21600
+REFRESH = 7 * 86400
 MARKETS = 'https://api.coingecko.com/api/v3/coins/markets'
 ALIASES = {'shiba-inu': '1000SHIBUSDT', 'pepe': '1000PEPEUSDT',
            'bonk': '1000BONKUSDT', 'floki': '1000FLOKIUSDT',
@@ -377,33 +377,48 @@ def listen(sock,refresh_at):
             if not snapshot['errors']:
                 print('ST_WS closed',len(symbols),snapshot['end'],'changes',len(snapshot['rows']),flush=True)
 
+SEED = [[1, "BTCUSDT"], [2, "ETHUSDT"], [4, "USDCUSDT"], [5, "BNBUSDT"], [6, "XRPUSDT"], [7, "SOLUSDT"], [8, "TRXUSDT"], [9, "HYPEUSDT"], [10, "USDEUSDT"], [12, "ZECUSDT"], [13, "XMRUSDT"], [19, "LINKUSDT"], [21, "ADAUSDT"], [22, "XLMUSDT"], [23, "BCHUSDT"], [24, "LTCUSDT"], [25, "NEARUSDT"], [26, "UNIUSDT"], [27, "AVAXUSDT"], [28, "SUIUSDT"], [30, "HBARUSDT"], [33, "TAOUSDT"], [34, "OKBUSDT"], [35, "1000PEPEUSDT"], [37, "JSTUSDT"]]
+
+def validate(rows):
+    if len(rows)!=25 or len({s for r,s in rows})!=25 or len({r for r,s in rows})!=25:
+        raise ValueError('Duplicate or missing coin')
+    if not all(type(r)==int and 1<=r<=100 and re.fullmatch('[A-Z0-9]{1,30}USDT',s) for r,s in rows):
+        raise ValueError('Invalid contract')
+    return sorted(rows)
+
+def weekly_check(active):
+    # Monday 07:00 UTC, independent of the four live feeds
+    while True:
+        now=time.time()
+        due=now-now%86400-time.gmtime(now).tm_wday*86400+7*3600
+        if due<=now:
+            due+=REFRESH
+        time.sleep(max(0,due-time.time()))
+        try:
+            coins,source=get_universe()
+            rows=validate([[c['rank'],c['symbol']] for c in coins])
+            if {s for r,s in active} != {s for r,s in rows}:
+                print('ST_WEEKLY_CHANGE',json.dumps(dict(old=active,new=rows,source=source)),flush=True)
+            else:
+                print('ST_WEEKLY_SAME',source,flush=True)
+        except Exception as err:
+            print('ST_WEEKLY_KEEP',type(err).__name__,flush=True)
+
 def run():
     global universe,rank_ts,rank_source
-    refresh_at=0
+    try:
+        active=validate(json.loads(os.environ.get('ST_FIXED_25',json.dumps(SEED))))
+    except Exception:
+        print('ST_INVALID_CONFIG using seed',flush=True)
+        active=validate(SEED)
+    universe=[dict(rank=r,symbol=s,name=s[:-4]) for r,s in active]
+    rank_source='Sabit 25'
+    rank_ts=int(time.time())
+    if leader is None:
+        threading.Thread(target=weekly_check,args=(active,),daemon=True).start()
     backoff=5
     while True:
-        if time.time()>=refresh_at:
-            try:
-                if leader is None:
-                    new,source=get_universe()
-                    universe,rank_source,rank_ts=new,source,int(time.time())
-                    refresh_at=rank_ts+REFRESH
-                else:
-                    if not leader.universe:
-                        time.sleep(3)
-                        continue
-                    new=universe=leader.universe
-                    rank_source,rank_ts=leader.rank_source,leader.rank_ts
-                    refresh_at=max(time.time()+60,rank_ts+REFRESH+10)
-                for s in set(states)-{c['symbol'] for c in new}:
-                    del states[s]
-            except Exception as err:
-                print('ST_RANK error',type(err).__name__,flush=True)
-                refresh_at=max(time.time()+300,blocked.get('api.bybit.com',0))
-        if not universe:
-            publish(False)
-            time.sleep(max(1,refresh_at-time.time()))
-            continue
+        refresh_at=float('inf')
         started=time.monotonic()
         try:
             repair(boundary())
