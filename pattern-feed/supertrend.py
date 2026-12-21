@@ -104,7 +104,14 @@ def ranked():
         return get_json(MARKETS+'?'+urlencode(dict(vs_currency='usd',order='market_cap_desc',per_page=100,page=1,sparkline='false'))),'CoinGecko'
 
 def get_universe():
-    markets, source = ranked()
+    try:
+        markets, source = ranked()
+    except Exception:
+        raw = get_json('https://api.coinlore.net/api/tickers/?start=0&limit=100')['data']
+        markets = [dict(id=x['nameid'],name=x['name'],symbol=x['symbol'],market_cap_rank=int(x['rank'])) for x in raw]
+        source = 'CoinLore'
+    if sorted(x['market_cap_rank'] for x in markets) != list(range(1,101)):
+        raise ValueError('Invalid rankings')
     contracts = []
     cursor = ''
     for _ in range(10):
@@ -112,7 +119,11 @@ def get_universe():
         contracts.extend(page['list'])
         cursor = page.get('nextPageCursor')
         if not cursor:
-            return match_universe(markets,dict(symbols=contracts)),source
+            coins = match_universe(markets,dict(symbols=contracts))
+            if len(coins)!=MAX_COINS:
+                raise ValueError('Incomplete selection')
+            print('ST_LIST',source,json.dumps([[c['rank'],c['symbol']] for c in coins]),flush=True)
+            return coins,source
     raise ValueError('Incomplete instruments')
 
 def match_universe(markets, exchange):
