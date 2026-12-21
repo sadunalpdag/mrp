@@ -280,7 +280,7 @@ function renderMarket(){
   tr.append(td);elements.push(tr)
  }
  body.replaceChildren(...elements)
- const stale=!end||Date.now()-end>activeFrame[2]+300000||Date.now()-rank_ts*1000>22200000
+ const stale=!end||Date.now()-end>activeFrame[2]+300000||(rank_source!=='Sabit 25'&&Date.now()-rank_ts*1000>22200000)
  $('#marketSummary').textContent=selected.filter(x=>x.side).length+'/'+selected.length+' uygun coin · '+current.length+' yön değişimi · '+(status==='ok'&&!stale?'Güncel':status==='ranking_unavailable'?'Market Cap verisi alınamadı':status==='starting'?'İlk tarama sürüyor':'Eksik / gecikmiş veri')+(end?' · '+marketFmt.format(end):'')+(errors?' · '+errors+' coin hatası':'')+(rank_source?' · '+rank_source:'')+(marketData.ws?' · WebSocket bağlı':' · WebSocket bekleniyor')
 }
 
