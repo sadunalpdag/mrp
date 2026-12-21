@@ -330,7 +330,7 @@ def apply_message(msg,symbols):
         changed=True
     return changed
 
-def listen(sock,refresh_at):
+def listen(sock,subscribed_list):
     handshake(sock)
     symbols={c['symbol'] for c in universe}
     send(sock,dict(op='subscribe',args=[f'kline.{INTERVAL}.'+s for s in sorted(symbols)]))
@@ -339,7 +339,7 @@ def listen(sock,refresh_at):
     seen=set()
     next_repair=0
     published=boundary()
-    while time.time()<refresh_at:
+    while active_list()==subscribed_list:
         now=time.monotonic()
         if now-last>55 or (not ready and now-started>20):
             raise TimeoutError('No feed')
@@ -386,7 +386,23 @@ def validate(rows):
         raise ValueError('Invalid contract')
     return sorted(rows)
 
+CACHE=os.path.join(os.environ.get('ST_DATA_DIR','/tmp'),'mrp-st25.json')
+def read_fixed():
+    try:
+        with open(CACHE) as f:
+            return validate(json.load(f))
+    except Exception:
+        return validate(SEED)
+
+def save_fixed(rows):
+    with open(CACHE+'.tmp','w') as f:
+        json.dump(validate(rows),f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(CACHE+'.tmp',CACHE)
+
 def weekly_check(active):
+    global current_list
     # Monday 07:00 UTC, independent of the four live feeds
     while True:
         now=time.time()
@@ -398,34 +414,41 @@ def weekly_check(active):
             coins,source=get_universe()
             rows=validate([[c['rank'],c['symbol']] for c in coins])
             if {s for r,s in active} != {s for r,s in rows}:
+                save_fixed(rows)
+                current_list=rows
                 print('ST_WEEKLY_CHANGE',json.dumps(dict(old=active,new=rows,source=source)),flush=True)
+                active=rows
             else:
                 print('ST_WEEKLY_SAME',source,flush=True)
         except Exception as err:
             print('ST_WEEKLY_KEEP',type(err).__name__,flush=True)
 
+current_list=read_fixed()
+def active_list():
+    return leader.current_list if leader is not None else current_list
+
 def run():
     global universe,rank_ts,rank_source
-    try:
-        active=validate(json.loads(os.environ.get('ST_FIXED_25',json.dumps(SEED))))
-    except Exception:
-        print('ST_INVALID_CONFIG using seed',flush=True)
-        active=validate(SEED)
-    universe=[dict(rank=r,symbol=s,name=s[:-4]) for r,s in active]
-    rank_source='Sabit 25'
-    rank_ts=int(time.time())
+    active=None
     if leader is None:
-        threading.Thread(target=weekly_check,args=(active,),daemon=True).start()
+        threading.Thread(target=weekly_check,args=(current_list,),daemon=True).start()
     backoff=5
     while True:
-        refresh_at=float('inf')
+        subscribed_list=active_list()
+        if active!=subscribed_list:
+            active=subscribed_list
+            universe=[dict(rank=r,symbol=s,name=s[:-4]) for r,s in active]
+            for sym in set(states)-{s for r,s in active}:
+                del states[sym]
+            rank_source='Sabit 25'
+            rank_ts=int(time.time())
         started=time.monotonic()
         try:
             repair(boundary())
             publish(False)
             with socket.create_connection((WS_HOST,443),timeout=12) as raw:
                 with ssl.create_default_context().wrap_socket(raw,server_hostname=WS_HOST) as sock:
-                    listen(sock,refresh_at)
+                    listen(sock,subscribed_list)
             backoff=5
         except Exception as err:
             publish(False)
