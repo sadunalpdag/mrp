@@ -31,6 +31,11 @@ rank_ts = 0
 rank_source = ''
 
 blocked = {}
+bybit_gate = {'lock': threading.Lock(), 'next': 0.0}
+BYBIT_GAP = 0.55
+
+def shared_blocks():
+    return leader.blocked if leader is not None else blocked
 
 def log_failure(endpoint, err):
     now = time.time()
@@ -61,7 +66,7 @@ def log_failure(endpoint, err):
     host = endpoint.split('/')[0]
     if status in (403,418,429,451) or delay > 0 or until > now:
         floor = 900 if status==418 and delay<=0 and until<=now else 610
-        blocked[host] = max(blocked.get(host,0),now+floor,now+delay,until+2)
+        shared_blocks()[host] = max(shared_blocks().get(host,0),now+floor,now+delay,until+2)
     # Never log request queries, raw response bodies, credentials or network addresses.
     reason = next((label for token,label in [('banned','ip_banned'),('too many requests','too_many_requests'),
         ('rate limit','rate_limit'),('restricted location','location_restricted'),('invalid symbol','invalid_symbol')]
@@ -70,11 +75,23 @@ def log_failure(endpoint, err):
     print('ST_HTTP',json.dumps(dict(endpoint=endpoint,status=status,code=code if isinstance(code,int) else None,
         reason=reason,retry_sec=max(0,delay) or None,
         ban_until_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(until)) if until else None,
-        wait_sec=max(0,math.ceil(blocked.get(host,0)-now)),calls=dict(usage))),flush=True)
+        wait_sec=max(0,math.ceil(shared_blocks().get(host,0)-now)),calls=dict(usage))),flush=True)
 
 def get_json(url):
+    if not url.startswith(API):
+        return _request_json(url)
+    gate = leader.bybit_gate if leader is not None else bybit_gate
+    # Hold through response so rate limits apply before the next request starts.
+    with gate['lock']:
+        delay = gate['next'] - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        gate['next'] = time.monotonic() + BYBIT_GAP
+        return _request_json(url)
+
+def _request_json(url):
     parts = urlsplit(url)
-    if time.time() < blocked.get(parts.hostname,0):
+    if time.time() < shared_blocks().get(parts.hostname,0):
         raise RuntimeError('cooldown')
     usage['klines' if '/kline?' in url else 'exchange' if url.startswith(API) else 'ranking'] += 1
     req = Request(url, headers={'User-Agent': 'MRP-market-supertrend/1.0', 'Accept': 'application/json'})
@@ -84,8 +101,8 @@ def get_json(url):
             if url.startswith(API) and result.get('retCode') != 0:
                 code = result.get('retCode')
                 if code in (10006,10009,10018,10024):
-                    blocked[parts.hostname] = time.time()+610
-                print('ST_BYBIT_ERROR',parts.path,code,flush=True)
+                    shared_blocks()[parts.hostname] = time.time()+610
+                print('ST_BYBIT_ERROR',FRAME,parts.path,code,flush=True)
                 raise ValueError('Bybit response')
             return result
     except Exception as err:
@@ -299,15 +316,15 @@ def repair(target):
         symbol=coin['symbol']
         if states.get(symbol,{}).get('end',0)>=target:
             continue
-        if blocked.get('api.bybit.com',0)>time.time():
+        if shared_blocks().get('api.bybit.com',0)>time.time():
             break
         try:
             update_coin(symbol,target)
         except Exception as err:
-            print('ST_REPAIR',symbol,type(err).__name__,flush=True)
+            print('ST_REPAIR',FRAME,symbol,type(err).__name__,flush=True)
         time.sleep(.22)
     if usage:
-        print('ST_REST Bybit',dict(usage),'ready',sum(states.get(c['symbol'],{}).get('end',0)>=target for c in universe),'of',len(universe),rank_source,flush=True)
+        print('ST_REST Bybit',FRAME,dict(usage),'ready',sum(states.get(c['symbol'],{}).get('end',0)>=target for c in universe),'of',len(universe),rank_source,flush=True)
         usage.clear()
 
 def apply_message(msg,symbols):
@@ -365,17 +382,17 @@ def listen(sock,subscribed_list):
                 raise ValueError('Subscription rejected')
             ready=True
             publish(True)
-            print('ST_WS Bybit subscribed',len(symbols),flush=True)
+            print('ST_WS Bybit subscribed',FRAME,len(symbols),flush=True)
         if msg.get('topic','').startswith(f'kline.{INTERVAL}.'):
             symbol=msg['topic'].split('.',2)[2]
             if symbol in symbols and symbol not in seen:
                 seen.add(symbol)
                 if len(seen) in (1,len(symbols)):
-                    print('ST_WS Bybit streaming',len(seen),'of',len(symbols),flush=True)
+                    print('ST_WS Bybit streaming',FRAME,len(seen),'of',len(symbols),flush=True)
         if apply_message(msg,symbols):
             publish(ready)
             if not snapshot['errors']:
-                print('ST_WS closed',len(symbols),snapshot['end'],'changes',len(snapshot['rows']),flush=True)
+                print('ST_WS closed',FRAME,len(symbols),snapshot['end'],'changes',len(snapshot['rows']),flush=True)
 
 SEED = [[1, "BTCUSDT"], [2, "ETHUSDT"], [4, "USDCUSDT"], [5, "BNBUSDT"], [6, "XRPUSDT"], [7, "SOLUSDT"], [8, "TRXUSDT"], [9, "HYPEUSDT"], [10, "USDEUSDT"], [12, "ZECUSDT"], [13, "XMRUSDT"], [19, "LINKUSDT"], [21, "ADAUSDT"], [22, "XLMUSDT"], [23, "BCHUSDT"], [24, "LTCUSDT"], [25, "NEARUSDT"], [26, "UNIUSDT"], [27, "AVAXUSDT"], [28, "SUIUSDT"], [30, "HBARUSDT"], [33, "TAOUSDT"], [34, "OKBUSDT"], [35, "1000PEPEUSDT"], [37, "JSTUSDT"]]
 
@@ -452,7 +469,7 @@ def run():
             backoff=5
         except Exception as err:
             publish(False)
-            print('ST_WS offline',type(err).__name__,flush=True)
+            print('ST_WS offline',FRAME,type(err).__name__,flush=True)
             if time.monotonic()-started>120:
                 backoff=5
             time.sleep(backoff+random.random()*3)
