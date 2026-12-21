@@ -16112,7 +16112,8 @@ def main():
     # REST cooldown applies only to metadata/history; WS may start immediately.
     try:
         import threading as _st_threading
-        _st_threading.Thread(target=_bybit25_watch, daemon=True, name="bybit-st25-notify").start()
+        for tf in ('15m','1h','4h','1d'):
+            _st_threading.Thread(target=_bybit25_watch,args=(tf,),daemon=True,name='bybit-st25-'+tf).start()
         _st_threading.Thread(target=_btc_st_watch, daemon=True, name="btc-st15").start()
         _st_threading.Thread(target=_btc_higher_watch, daemon=True, name="btc-higher").start()
         from supertrend_paper import run as _st_run
@@ -16351,7 +16352,8 @@ def _bybit25_notify(db, data, end):
                    if db.execute('insert or ignore into delivered values (?,?)',(end,s)).rowcount]
     if pending:
         stamp=datetime.fromtimestamp(end/1000,timezone(timedelta(hours=3))).strftime('%d.%m.%Y %H:%M')
-        lines=[f'Bybit İlk 25 | Supertrend 15 dk',f'{stamp} TSİ · Mum kapanışı']
+        label={'15m':'15 dk','1h':'1 saat','4h':'4 saat','1d':'1 gün'}[data.get('tf','15m')]
+        lines=[f'Bybit İlk 25 | Supertrend {label}',f'{stamp} TSİ · Mum kapanışı']
         for sym in pending:
             old,new=changes[sym]
             lines.append(('🟢' if new=='BUY' else '🔴')+f' {sym}  {old} → {new}')
@@ -16405,35 +16407,43 @@ def _bybit25_offer(data,end):
         accepted=executor.submit_bull(record)
         log(f'[BYBIT ST25 ENTRY] {symbol} bar={end} queued={accepted}')
 
-def _bybit25_watch():
+def _bybit25_watch(tf="15m"):
     import os, sqlite3, time, requests
     os.makedirs(DATA_DIR,exist_ok=True)
-    db=sqlite3.connect(os.path.join(DATA_DIR,'bybit25_notify.sqlite'))
+    seconds={'15m':900,'1h':3600,'4h':14400,'1d':86400}[tf]
+    suffix='' if tf=='15m' else '/'+tf
+    filename='bybit25_notify.sqlite' if tf=='15m' else f'bybit25_notify_{tf}.sqlite'
+    db=sqlite3.connect(os.path.join(DATA_DIR,filename))
     db.execute('create table if not exists delivered (bar integer, symbol text, primary key(bar,symbol))')
     offered=None
-    log('[BYBIT ST25] Telegram and live queue | closed SELL to BUY | fraction=0.2 | combined cap=6')
+    log(f'[BYBIT ST25] {tf} Telegram watcher started')
+    first_close=int(time.time()//seconds+1)*seconds
+    if tf!='15m':
+        time.sleep(max(0,first_close+12-time.time()))
     while True:
         now=time.time()
-        end=int(now//900)*900000
+        end=int(now//seconds)*seconds*1000
         # First eligible close after the operator requested notifications.
         if end < 1797795900000 or now-end/1000 < 12:
             time.sleep(max(1,min(60,max(1797795900,end/1000)+12-now)))
             continue
         try:
-            r=requests.get('https://mrp-pattern-feed.onrender.com/supertrend',timeout=(6,75),allow_redirects=False)
+            r=requests.get('https://mrp-pattern-feed.onrender.com/supertrend'+suffix,timeout=(6,75),allow_redirects=False)
             r.raise_for_status()
-            if int(time.time()//900)*900000 != end:
+            if int(time.time()//seconds)*seconds*1000 != end:
                 continue
             data=r.json()
-            if offered!=end and data.get('end')==end and data.get('status')=='ok' and data.get('ws') is True:
+            if data.get('tf','15m')!=tf:
+                raise ValueError('Wrong timeframe')
+            if tf=='15m' and offered!=end and data.get('end')==end and data.get('status')=='ok' and data.get('ws') is True:
                 offered=end
                 try:
                     _bybit25_offer(data,end)
                 except Exception as exc:
                     log('[BYBIT ST25 ENTRY] skipped '+type(exc).__name__)
             if _bybit25_notify(db,data,end):
-                log(f'[BYBIT ST25] checked bar={end}')
-                time.sleep(max(1,end/1000+912-time.time()))
+                log(f'[BYBIT ST25] checked {tf} bar={end}')
+                time.sleep(max(1,end/1000+seconds+12-time.time()))
                 continue
         except Exception as exc:
             log(f'[BYBIT ST25] feed error {type(exc).__name__}')
