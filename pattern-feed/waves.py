@@ -1,5 +1,6 @@
 """Spot Elliott candidates. Each forecast sees closed bars through its issue only."""
 import json, time, threading, math
+import indicators
 from urllib.request import urlopen
 
 FRAMES = {'15m':900,'1h':3600,'4h':14400,'1d':86400}
@@ -61,7 +62,7 @@ def report(rows,end,step):
         if f:
             f['result'],f['resolved']=judge(f,bars[i+1:])
             history.append(f)
-    return dict(end=end,price=bars[-1][3],history=history)
+    return dict(end=end,price=bars[-1][3],history=history,indicators=indicators.report(rows,step))
 
 def refresh(pair,tf,step,end):
     url='https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=160&endTime=%d'%(pair,tf,end*1000-1)
