@@ -2,7 +2,7 @@ import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
 from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import supertrend
+import supertrend, waves
 import importlib.util
 
 scanners = {'/supertrend': supertrend}
@@ -125,6 +125,7 @@ class API(BaseHTTPRequestHandler):
         global closed_cache,closed_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
+        elif self.path=='/waves': data=waves.data()
         elif self.path in scanners:
             data=scanners[self.path].data()
         elif self.path=='/direction':
@@ -175,6 +176,7 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(data or b'{}')
 
 if __name__=='__main__':
+    threading.Thread(target=waves.run,daemon=True).start()
     for scan in scanners.values():
         threading.Thread(target=scan.run,daemon=True,name='supertrend-'+scan.FRAME).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),API).serve_forever()
