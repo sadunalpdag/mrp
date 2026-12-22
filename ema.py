@@ -16524,6 +16524,12 @@ def _btc_st_watch():
 # ===================== ENTRY =====================
 
 if __name__=="__main__":
+    try:
+        import threading as _ew_threading
+        from elliott_archive import run as _archive_waves
+        _ew_threading.Thread(target=_archive_waves, daemon=True, name="elliott-archive").start()
+    except Exception as _ew_error:
+        print('EW_ARCHIVE disabled', type(_ew_error).__name__, flush=True)
     main()
 
                          
