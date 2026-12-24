@@ -1622,7 +1622,7 @@ class NightExecutor:
         # Crash-only gate; Bull formation entries are unaffected.
         if record.get('strategy') not in (
                 bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY,
-                bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25):
+                bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
             reason = crash_entry_gate(record, self.clock())
             if reason:
                 self.entry_skip(symbol, reason)
@@ -1666,7 +1666,7 @@ class NightExecutor:
         from crash_failure_shadow import entry_block_reason, position_fraction, SIZING_VERSION
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
-        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25)
+        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION)
         is_st25 = record.get('strategy') == bull_entry.BYBIT25
         crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
@@ -1839,6 +1839,9 @@ class NightExecutor:
         if is_bull:
             order.update(strategy=record['strategy'], initial_status=record['initial_status'],
                          initial_position=record['initial_position'])
+            if record['strategy'] == bull_entry.v2.VERSION:
+                order.update(pattern=record['pattern'], tf=record['tf'], btc_context=record.get('btc_context'),
+                             eth_context=record.get('eth_context'), signal_at=record['created_at'])
             p['entry_kind'] = 'MARKET'
         self.state['orders'][sid] = order
         self.save()  # Persist before POST; unknown responses are never blindly retried.
@@ -2041,7 +2044,7 @@ class NightExecutor:
                         order['entry_avg_price'] = str(avg)
                 except (ValueError, ArithmeticError, TypeError):
                     pass
-                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25):
+                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
                         avg = D(str(entry.get('avgPrice')))

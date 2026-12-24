@@ -16115,6 +16115,8 @@ def main():
         for tf in ('15m','1h','4h','1d'):
             _st_threading.Thread(target=_bybit25_watch,args=(tf,),daemon=True,name='bybit-st25-'+tf).start()
         _st_threading.Thread(target=_btc_st_watch, daemon=True, name="btc-st15").start()
+        import eth_pattern_context
+        _st_threading.Thread(target=eth_pattern_context.run,args=(_btc_st_signal,log),daemon=True,name="eth-st15").start()
         _st_threading.Thread(target=_btc_higher_watch, daemon=True, name="btc-higher").start()
         from supertrend_paper import run as _st_run
         _st_threading.Thread(target=_st_run, args=(DATA_DIR, log), daemon=True, name="st-paper").start()
@@ -16491,6 +16493,8 @@ def _btc_st_watch():
                         import btc_flag_context
                         series = btc_flag_context.build(st,ma,bands,ma_bands)
                         btc_flag_context.publish(boundary, side, now, series, bars=bars)
+                        import eth_pattern_context
+                        eth_pattern_context.publish_btc(boundary,st,ma)
                         break
                     except Exception:
                         if host == "api.binance.com":

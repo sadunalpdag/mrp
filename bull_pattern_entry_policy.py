@@ -1,17 +1,18 @@
 """Live formation sizing requires BTC spot 15m ST and ST MA both BUY and BOT_STATUS direction Yukarı."""
 import btc_virtual_direction as virtual
+import formation_filters_v2 as v2
 import time
 import math
 import re
 from decimal import Decimal
 
 BYBIT25 = "BYBIT_ST25_15M_V1"
-BYBIT25_ENABLED = True
+BYBIT25_ENABLED = False
 BYBIT25_RULES = {'15m':(900,5), '1h':(3600,3), '4h':(14400,2)}
 LIVE_BULL_PATTERNS = ("bull-flag", "bull-pennant")
-BULL_REAL_TRADING_ENABLED = 1
+BULL_REAL_TRADING_ENABLED = 0
 STRATEGY = "BULL_FLAG_15M_V1"
-BULL_1H_REAL_TRADING_ENABLED = 1
+BULL_1H_REAL_TRADING_ENABLED = 0
 BULL_1H_STRATEGY = "BULL_FLAG_1H_FORMING_V1"
 MORNING_STAR_REAL_TRADING_ENABLED = 1
 MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
@@ -25,6 +26,8 @@ def enabled():
 
 def strategy_enabled(record):
     strategy = record.get("strategy") if isinstance(record, dict) else None
+    if strategy == v2.VERSION:
+        return v2.group(record.get("pattern")) in ("Bull", "Hammer")
     if strategy == BYBIT25:
         return BYBIT25_ENABLED is True
     if strategy == BULL_1H_STRATEGY:
@@ -37,8 +40,7 @@ def strategy_enabled(record):
 
 
 def any_enabled():
-    return (enabled() or strategy_enabled({"strategy": MORNING_STAR_STRATEGY})
-            or strategy_enabled({"strategy": BULL_1H_STRATEGY}))
+    return True  # V2 long formation submitter remains available
 
 
 def morning_candidate(ident, symbol, tf, name, observed_at, anchor_at):
@@ -125,6 +127,8 @@ def fraction(record, now):
                 or record.get('source')!='Bybit' or record.get('initial_position')!=1/divisor):
             return None
         return Decimal(1)/divisor
+    if isinstance(record,dict) and record.get("strategy")==v2.VERSION:
+        return v2.fraction(record,now,virtual.at(int(now*1000)))
     if _btc_block(record):
         return None
     return _formation_fraction(record, now)
@@ -169,7 +173,7 @@ def new_candidate(ident, symbol, kind, tf, status, position, observed_at):
 def set_submitter(callback):
     global _SUBMITTER
     _SUBMITTER = callback if any_enabled() else None
-    print("[FORMATION AUTO SUBMITTER] btc_st15=DOUBLE_BUY_AND_UP_REQUIRED connected=%s" % (_SUBMITTER is not None), flush=True)
+    print("[FORMATION AUTO SUBMITTER] btc_st15=STRATEGY_SPECIFIC_V2 connected=%s" % (_SUBMITTER is not None), flush=True)
 
 
 def _offer_log(record, now, result, detail=""):
@@ -190,7 +194,7 @@ def offer(record, now):
     if not strategy_enabled(record):
         _offer_log(record, now, "REJECTED", "STRATEGY_DISABLED")
         return False
-    blocked = _btc_block(record)
+    blocked = None if record.get("strategy") == v2.VERSION else _btc_block(record)
     if blocked:
         _offer_log(record, now, "REJECTED", blocked)
         return False
