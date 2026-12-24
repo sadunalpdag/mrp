@@ -6,7 +6,7 @@ import re
 from decimal import Decimal
 
 BYBIT25 = "BYBIT_ST25_15M_V1"
-BYBIT25_ENABLED = True
+BYBIT25_ENABLED = False
 BYBIT25_RULES = {'15m':(900,5), '1h':(3600,3), '4h':(14400,2)}
 LIVE_BULL_PATTERNS = ("bull-flag", "bull-pennant")
 BULL_REAL_TRADING_ENABLED = 1
