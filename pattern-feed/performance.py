@@ -3,6 +3,7 @@ import csv,io,json,os,time,re
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from datetime import datetime,timezone,timedelta
+from pathlib import Path
 TR=timezone(timedelta(hours=3))
 TARGET={"Bull":95,"Bear":95,"Hammer":96}
 def read_sheet(name,span,expected):
@@ -22,6 +23,41 @@ def summary(rows,index):
     hit=outcomes.count("TP");miss=outcomes.count("NO_TP");external=outcomes.count("EXTERNAL")
     n=hit+miss+external
     return dict(n=n,hit=hit,miss=miss,external=external,pending=outcomes.count("PENDING")+outcomes.count(""),rate=round(100*hit/n,2) if n else None)
+# Frozen reference contains only aggregate counts; never historical order identifiers.
+BASELINE=json.loads(Path(__file__).with_name("formation_baseline.json").read_text())
+def comparison(rows):
+    modes={k:{} for k in ("paper","selected","real","eligible","realAll")}
+    eligible=[]; actual={r[1] for r in rows if r[0]=="GERCEK"}
+    counters={"eligible":0,"filled":0,"no_fill":0}
+    def add(mode,r,kind=None,state=None):
+        d=datetime.fromtimestamp(r[5]/1000,TR)
+        pair=r[8]+"/"+r[9]
+        if pair not in ("BUY/BUY","SELL/SELL","BUY/SELL","SELL/BUY"):pair="UNKNOWN"
+        key=(kind or r[3],r[4],state or pair,d.hour//4,"weekend" if d.weekday()>=5 else "weekday")
+        counts=modes[mode].setdefault(key,[0,0,0,0])
+        for i,out in enumerate((r[16],r[17])):
+            if out in ("TP","NO_TP","EXTERNAL"):
+                counts[2*i]+=int(out=="TP");counts[2*i+1]+=1
+    for r in rows:
+        bull=r[3] in ("bull-flag","bull-pennant")
+        if r[0]=="GERCEK":
+            add("real",r)
+            if bull:add("realAll",r,"Bull (toplam)","UNKNOWN")
+        else:
+            add("paper",r)
+            if r[6].upper()=="YES":
+                add("selected",r)
+                if bull or r[3]=="Hammer":
+                    add("eligible",r)
+                    filled="formation2:"+r[1] in actual
+                    counters["eligible"]+=1
+                    counters["filled" if filled else "no_fill"]+=1
+                    # Counterfactual outcomes remain separate from real trade outcomes.
+                    if not filled:
+                        eligible.append([r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]])
+    return {"baseline":BASELINE,"current":{m:[list(k)+v for k,v in vals.items()] for m,vals in modes.items()},
+            "counters":counters,"unfilled":eligible[:100]}
+
 def formation():
     source=read_sheet("FORMASYON_V2","A1:W",["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"])
     rows=[];seen=set()
@@ -51,7 +87,7 @@ def formation():
                                           ma_first={x:sum(r[15]==x for r in subset) for x in ("BTC","ETH","Aynı")}))
     # Drop internal signal IDs. Recent trade/signal rows only; rates use all retained rows.
     out={mode:[[r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]] for r in rows if r[0]==mode][:100] for mode in ("GERCEK","SANAL")}
-    return dict(summaries=summaries,rows=out,ts=int(time.time()))
+    return dict(summaries=summaries,rows=out,comparison=comparison(rows),ts=int(time.time()))
 def stma():
     raw=read_sheet("STMA_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
     rows=[];seen=set()
