@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 import btc_virtual_direction as virtual
+import eth_pattern_context as eth
+import formation_filters_v2 as filters
 import formation_paper_ohlcv as paper_candles
 import websocket
 
@@ -31,7 +33,7 @@ _USAGE = None
 HEADERS = ["ID", "Coin", "Pattern", "TF", "Entry Paris", "Entry UTC",
            "Entry", "TP +1%", "8h deadline UTC", "Status", "TP reached",
            "TP time UTC", "8h close", "8h return %", "Max up %",
-           "Max down %", "Bars", "Source", "Notes"] + virtual.SIGNAL
+           "Max down %", "Bars", "Source", "Notes"] + virtual.SIGNAL + eth.HEADERS + ["V2 filtre","V2 sürüm"]
 
 
 def _db():
@@ -56,6 +58,12 @@ def _db():
             con.execute("ALTER TABLE signals ADD COLUMN btc_virtual TEXT")
             con.execute("UPDATE signals SET sheet_dirty=1 WHERE id=(SELECT id FROM signals LIMIT 1)")
         con.commit()
+    for col in ("eth_context","v2_match","v2_version"):
+        if col not in {x[1] for x in con.execute("PRAGMA table_info(signals)")}:
+            con.execute("BEGIN IMMEDIATE")
+            if col not in {x[1] for x in con.execute("PRAGMA table_info(signals)")}:
+                con.execute("ALTER TABLE signals ADD COLUMN "+col+" TEXT")
+            con.commit()
     return con
 
 
@@ -298,7 +306,8 @@ def _sheet(db):
                          x["down_pct"] if x["down_pct"] is not None else "",
                          x["bars"] or "", "CoinBeacon", x["notes"] or "",
                          *(virtual.signal_values(json.loads(x["btc_virtual"] or "null"))
-                           if x["pattern"] == "Morning Star" else [""]*len(virtual.SIGNAL))])
+                           if x["btc_virtual"] else [""]*len(virtual.SIGNAL)),
+                         *eth.cells(json.loads(x["eth_context"] or "null")), x["v2_match"] or "", x["v2_version"] or ""])
         tab.update(range_name="A1", values=rows)
         print("[MORNING PAPER] directions synced",len(rows)-1,flush=True)
         db.execute("UPDATE signals SET sheet_dirty=0")
@@ -398,16 +407,24 @@ def step():
                     # Do not create a historical entry from a stale board snapshot.
                     if now - anchor > 24*3_600_000:
                         continue
-                    if name == "Morning Star" and not got_direction:
+                    if not got_direction:
                         decision = virtual.at(now, wait=True)
                         got_direction = True
-                    meta = json.dumps(decision, ensure_ascii=False) if name == "Morning Star" else None
+                    meta = json.dumps(decision, ensure_ascii=False)
+                    eth_meta = eth.at(now)
+                    selected = filters.match(name,tf,"confirmed",now/1000,decision)
                     db.execute("""INSERT INTO signals (id,symbol,pattern,tf,anchor_ms,
-                                  entry_ms,entry,target,deadline_ms,state,btc_virtual)
-                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE',?)""",
-                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON,meta))
+                                  entry_ms,entry,target,deadline_ms,state,btc_virtual,eth_context,v2_match,v2_version)
+                                  VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE',?,?,?,?)""",
+                               (ident,symbol,name,tf,anchor,now,entry,entry*1.01,now+HORIZON,meta,json.dumps(eth_meta),str(selected),filters.VERSION))
                     db.commit()
                     active.add(symbol)
+                    if name == "Hammer" and selected:
+                        try:
+                            import bull_pattern_entry_policy as entries
+                            entries.offer(filters.candidate(ident,symbol,name,tf,"confirmed",None,now/1000,decision,eth_meta,anchor/1000), time.time())
+                        except Exception as exc:
+                            LOG.warning("Hammer candidate skipped: %s",type(exc).__name__)
                     if tf == "1h" and name == "Morning Star":
                         try:
                             import bull_pattern_entry_policy as entries

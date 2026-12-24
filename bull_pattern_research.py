@@ -12,6 +12,8 @@ from pathlib import Path
 
 import btc_flag_context
 import btc_virtual_direction as virtual
+import eth_pattern_context as eth
+import formation_filters_v2 as filters
 import formation_paper_ohlcv as paper_candles
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
@@ -353,7 +355,7 @@ def _sheet(db):
         creds = (Credentials.from_service_account_info(info,scopes=scopes) if isinstance(info,dict)
                  else Credentials.from_service_account_file(raw,scopes=scopes))
         book = gspread.authorize(creds).open_by_key(sid)
-        width = 42 + len(virtual.SIGNAL)
+        width = 42 + len(virtual.SIGNAL) + len(eth.HEADERS) + 3
         try:
             sheet = book.worksheet("BULL_PATTERNS_LEARNING")
         except gspread.WorksheetNotFound:
@@ -365,7 +367,7 @@ def _sheet(db):
         values = [["ID","Coin","Pattern","TF","First UTC","Last UTC","Status",
                    "Position","Lower","Upper","TP 1% target","Paper entry",
                    "TP 8h","TP 24h","Observations","24h closed bars",
-                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"] + btc_flag_context.HEADERS + virtual.SIGNAL]
+                   "Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)"] + btc_flag_context.HEADERS + virtual.SIGNAL + eth.HEADERS + ["İlk durum","V2 filtre","V2 sürüm"]]
         for row in db.execute("SELECT * FROM patterns ORDER BY first_ms DESC LIMIT 1000"):
             r=dict(row); p=json.loads(r["payload"]); latest=p.get("latest",{})
             values.append([r["id"],r["symbol"],r["kind"],r["tf"],
@@ -379,7 +381,8 @@ def _sheet(db):
                 p.get("video_shadow",{}).get("outcome_24h",{}).get("result",""),p.get("btc_st",""),p.get("btc_ma",""),p.get("btc_direction",""),
                 *[p.get("btc_st_"+tf,"") for tf in ("1h","4h","1d")],
                 *(p.get("btc_distance") or [""]*18),
-                *virtual.signal_values(p.get("btc_virtual", _sheet._history.get(_closed(r["first_ms"]))))])
+                *virtual.signal_values(p.get("btc_virtual", _sheet._history.get(_closed(r["first_ms"])))),
+                *eth.cells(p.get("eth_context")),p.get("initial_status",""),p.get("v2_match",""),p.get("v2_version","")])
         sheet.update(range_name="A1",values=values)
         # Preserve existing BULL_WICK_LEARNING history without further writes.
         print("[BULL PATTERN SHEETS] updated rows=%d" % (len(values)-1),flush=True)
@@ -395,7 +398,7 @@ def step():
     db=database()
     try:
         st, ma, btc = btc_flag_context.direction(now)
-        higher = {'btc_distance': btc_flag_context.lookup(now), 'btc_virtual': virtual.at(now)}
+        higher = {'btc_distance': btc_flag_context.lookup(now), 'btc_virtual': virtual.at(now), 'eth_context': eth.at(now)}
         deadline = time.monotonic() + 15
         while True:
             cache = getattr(btc_flag_context, "higher_st", {})
@@ -470,6 +473,7 @@ def step():
                              "latest":latest,"observations":[latest],
                              "historical_15m":bars,"historical_complete":complete,
                              "candles_8h":[],"candles_24h":[],"mode":"PAPER_ONLY"}
+                    payload.update(v2_match=filters.match(kind,tf,status,now/1000,higher["btc_virtual"]),v2_version=filters.VERSION)
                     if (kind == "bull-flag" and tf in ("15m", "1h") and
                             os.getenv("BULL_FLAG_VIDEO_SHADOW_ENABLED", "1") == "1"):
                         payload["video_shadow_enabled"] = True
@@ -487,14 +491,9 @@ def step():
                     # Only a successfully persisted, never-before-seen formation.
                     if inserted.rowcount == 1:
                         try:
-                            if tf == "1h" and bull_entry.strategy_enabled({"strategy": bull_entry.BULL_1H_STRATEGY}):
-                                candidate = bull_entry.hourly_candidate(ident,sym,kind,tf,status,position,observed_at)
-                            elif tf == "15m" and bull_entry.enabled():
-                                candidate = bull_entry.new_candidate(ident,sym,kind,tf,status,position,observed_at)
-                            else:
-                                candidate = None
-                            if candidate is not None:
-                                candidate["btc_signal_bar"] = (higher["btc_virtual"] or {}).get("close_ms")
+                            candidate = filters.candidate(ident,sym,kind,tf,status,position,observed_at,
+                                                          higher["btc_virtual"],higher["eth_context"])
+                            if payload["v2_match"]:
                                 bull_entry.offer(candidate,time.time())
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)

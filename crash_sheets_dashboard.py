@@ -753,6 +753,8 @@ class DashboardPublisher:
                 worker = TradeReportPublisher(executor, _credentials, self.logger)
                 worker.start()
                 self.trade_report = worker
+                from formation_performance_v2 import run as formation_run
+                threading.Thread(target=formation_run,args=(self.directory,executor,_credentials,self.logger),daemon=True,name="formation-performance-v2").start()
             except Exception as exc:
                 self.logger("[TRADE REPORT SETUP] " + type(exc).__name__)
         now = time.time()

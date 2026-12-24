@@ -58,6 +58,8 @@ def build_rows(orders):
             continue
         key = order.get("strategy")
         strategy, tf = STRATEGIES.get(key, (str(key) if key else "Crash Bounce", ""))
+        if key == "FORMATION_FILTERS_V2":
+            strategy,tf=order.get("pattern") or "Formation V2",order.get("tf") or ""
         marker = str(order.get("close_verification") or "")
         if phase == "DONE":
             reason, verified, time_source = "TP", "TP_FILLED", "Borsa TP dolum zamanı"
