@@ -95,6 +95,7 @@ const frameMenu=document.querySelector('#frames')
 const frameOptions={'#ilk-25':['15m','15 dk',900000],'#ilk-25-1h':['1h','1 saat',3600000],'#ilk-25-4h':['4h','4 saat',14400000],'#ilk-25-1d':['1d','1 gün',86400000]}
 let activeFrame, marketBusy=false, marketData=null
 let perfPage='',perfRequest=0;
+let compareData=null,compareReal=false;
 const pagesMenu=document.querySelector('#pages')
 pagesMenu.addEventListener('toggle',()=>{if(!pagesMenu.open)frameMenu.open=false})
 document.addEventListener('click',e=>{if(!pagesMenu.contains(e.target)||e.target.closest('a'))pagesMenu.open=false})
@@ -445,7 +446,6 @@ function perfDate(t){return new Date(t).toLocaleString('tr-TR',{timeZone:'Europe
 function outcome(x){return ({TP:'TP',NO_TP:'TP yok',EXTERNAL:'Harici kapanış',PENDING:'Bekliyor',NO_ENTRY:'Giriş yok',NOT_TRACKED:'İzlenmiyor'})[x]||x||'Bekliyor'}
 const comparePatterns=[['bull-flag','Bull Flag'],['bull-pennant','Bull Pennant'],['bear-flag','Bear Flag'],['bear-pennant','Bear Pennant'],['Hammer','Hammer']];
 const compareStates=['BUY/BUY','SELL/SELL','BUY/SELL','SELL/BUY','UNKNOWN'];
-let compareData=null,compareReal=false;
 function cmpSum(rows,pattern,state,slot,tf,day,horizon){
  let n=0,hit=0,i=horizon==='24'?7:5;
  for(const r of rows||[]){
