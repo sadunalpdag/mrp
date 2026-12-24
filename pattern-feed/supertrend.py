@@ -184,6 +184,8 @@ def calculate(bars, end, previous=None):
         raise ValueError('Insufficient warmup')
     st = dict(previous) if previous else dict(end=0, atr=0.0, n=0, prev=None, lo=None, hi=None, side=None, events=[])
     events = [e for e in st['events'] if e['time'] > end-DAY]
+    ma_events = [e for e in st.get('ma_events',[]) if e['time'] > end-DAY]
+    paper_bars = list(st.get('paper_bars',[]))
     for i, b in enumerate(bars):
         t = int(b[0])
         if t != end-(len(bars)-i)*STEP or int(b[6]) != t+STEP-1 or (st['end'] and t != st['end']):
@@ -194,6 +196,8 @@ def calculate(bars, end, previous=None):
         prev = st['prev']
         tr = h-l if prev is None else max(h-l, abs(h-prev), abs(l-prev))
         st['n'] += 1
+        ema=st.get('ema',c)
+        st['ema']=ema+(c-ema)*2/101
         st['atr'] = st['atr'] + tr/10 if st['n'] <= 10 else (9*st['atr'] + tr)/10
         if st['n'] >= 10:
             lo,hi = (h+l)/2-3*st['atr'], (h+l)/2+3*st['atr']
@@ -210,8 +214,23 @@ def calculate(bars, end, previous=None):
                 if old != side and t+STEP > end-DAY and st['n'] >= 30:
                     events.append({'time': t+STEP, 'from': old, 'to': side})
             st.update(lo=lo, hi=hi, side=side)
+            ml,mh=st['ema']-.5*st['atr'],st['ema']+.5*st['atr']
+            old_ma=st.get('ma_side','BUY')
+            new_ma=old_ma
+            if st.get('ma_lo') is not None:
+                if old_ma=='SELL' and c>st['ma_hi']: new_ma='BUY'
+                elif old_ma=='BUY' and c<st['ma_lo']: new_ma='SELL'
+                if prev>st['ma_lo']: ml=max(ml,st['ma_lo'])
+                if prev<st['ma_hi']: mh=min(mh,st['ma_hi'])
+            if new_ma!=old_ma and st['n']>=200 and t+STEP>end-DAY:
+                ma_events.append(dict(time=t+STEP,from_side=old_ma,to=new_ma,price=c))
+            st.update(ma_side=new_ma,ma_lo=ml,ma_hi=mh)
+        if FRAME=='15m':
+            paper_bars.append([t,h,l,c])
         st.update(prev=c,end=t+STEP)
     st['events'] = events
+    st['ma_events']=ma_events
+    st['paper_bars']=paper_bars[-100:]
     return st
 
 def update_coin(symbol, end):
@@ -298,18 +317,21 @@ def boundary():
 def publish(connected):
     global snapshot
     end=boundary()
-    coins,events=[],[]
+    coins,events,ma_events=[],[],[]
+    paper_bars={}
     for coin in universe:
         s=coin['symbol']
         st=states.get(s)
-        coins.append(dict(**coin,side=st['side'] if st and st['end']==end else None))
+        coins.append(dict(**coin,side=st['side'] if st and st['end']==end else None,ma=st.get('ma_side') if st and st['end']==end else None))
         if st:
             events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st['events'] if e['time']>end-DAY)
+            ma_events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st.get('ma_events',[]) if e['time']>end-DAY)
+            if FRAME=='15m': paper_bars[s]=st.get('paper_bars',[])
     errors=sum(c['side'] is None for c in coins)
     state='ranking_unavailable' if not coins else 'ok' if connected and not errors else 'partial'
     with guard:
         snapshot=dict(rows=sorted(events,key=lambda e:(-e['time'],e['rank'])),coins=coins,end=end if coins else 0,
-            tf=FRAME,rank_ts=rank_ts,rank_source=rank_source,status=state,errors=errors,ws=connected,source='Bybit')
+            ma_rows=ma_events, paper_bars=paper_bars, tf=FRAME,rank_ts=rank_ts,rank_source=rank_source,status=state,errors=errors,ws=connected,source='Bybit')
 
 def repair(target):
     for coin in universe:
