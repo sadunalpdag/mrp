@@ -2,7 +2,7 @@ import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
 from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import supertrend, waves
+import supertrend, waves, performance
 import importlib.util
 
 scanners = {'/supertrend': supertrend}
@@ -120,12 +120,29 @@ def read_closed():
     if not clean: raise ValueError('No confirmed closes')
     return json.dumps(dict(rows=sorted(clean,key=lambda r:r[1],reverse=True)[:100],ts=int(time.time())),ensure_ascii=False).encode()
 
+performance_lock=threading.Lock()
+performance_cache={}
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
         global closed_cache,closed_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
+        elif self.path in ('/formation-v2','/stma-paper'):
+            with performance_lock:
+                now=time.time()
+                cached=performance_cache.get(self.path)
+                if cached and now<cached[0]:
+                    data=cached[1]
+                else:
+                    try:
+                        payload=performance.formation() if self.path=='/formation-v2' else performance.stma()
+                        data=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
+                        performance_cache[self.path]=(now+60,data)
+                    except Exception as exc:
+                        print('PERFORMANCE',self.path,type(exc).__name__,flush=True)
+                        data=None
         elif self.path in scanners:
             data=scanners[self.path].data()
         elif self.path=='/direction':
