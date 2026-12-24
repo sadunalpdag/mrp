@@ -513,8 +513,8 @@ for(const [pair,parent] of Object.entries({BTCUSDT:btcPanel,ETHUSDT:ethPanel})){
   const stale=Date.now()/1000>d.end+steps[tf]+120||v.asof!==expected;
   const f=v.primary,a=v.active;
   const studyOver=Date.now()/1000>=v.study_end;
-  const reasons={abc_complete:'ABC tamamlandı · yeni ana yapı bekleniyor',no_count:'Klasik yapıya uygun net sayım yok',early_count:'İlk hareket · yeterli dalga onayı yok',already_touched:'Hedef veya geçersizlik daha önce görüldü · yeni tahmin yok',outside_range:'Fiyat tahmin aralığı dışında',outside_study:'Test süresi dışında · yeni tahmin yok',locked:'Sabit tahmin izleniyor',hit:'Hedef görüldü · yeni onaylı dalga bekleniyor',fail:'Tahmin geçersiz · yeni onaylı dalga bekleniyor',both:'Aynı mumda hedef ve geçersizlik · belirsiz',expired:'Süre doldu · yeni onaylı dalga bekleniyor'};
-  html+='<div class="researchMeta">SANAL · Klasik 1–5 / basit ABC · 1,8 ATR + 3 mum onayı<br>Test: '+clock(v.study_start)+' – '+clock(v.study_end)+' TSİ</div>';
+  const reasons={abc_complete:'ABC tamamlandı · yeni ana yapı bekleniyor',no_count:'Klasik yapıya uygun net sayım yok',early_count:'İlk hareket · yeterli dalga onayı yok',already_touched:'Hedef veya geçersizlik daha önce görüldü · yeni tahmin yok',outside_range:'Fiyat tahmin aralığı dışında',outside_study:Date.now()/1000<v.study_start?'Test henüz başlamadı':'Test süresi dışında · yeni tahmin yok',locked:'Sabit tahmin izleniyor',hit:'Hedef görüldü · yeni onaylı dalga bekleniyor',fail:'Tahmin geçersiz · yeni onaylı dalga bekleniyor',both:'Aynı mumda hedef ve geçersizlik · belirsiz',expired:'Süre doldu · yeni onaylı dalga bekleniyor'};
+  html+='<div class="researchMeta">SANAL · Klasik 1–5 / basit ABC · 1,8 ATR + 3 mum onayı<br>Dalga 2: %38,2–61,8 · Dalga 4: %23,6–38,2<br>Test: '+clock(v.study_start)+' – '+clock(v.study_end)+' TSİ</div>';
   if(stale) html+='<p style="color:#ff99a5">V2 veri gecikmesi · aktif tahmin gösterilmiyor</p>';
   else {
    html+='<p><b>'+ (studyOver?'20 günlük test tamamlandı':reasons[v.reason]||'Sayım bekleniyor')+'</b></p>';

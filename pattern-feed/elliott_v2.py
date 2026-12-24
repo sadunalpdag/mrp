@@ -96,6 +96,8 @@ def candidate(p, bars):
     if n>=3:
         if not a[0]<a[2]<a[1]: return None
         ratios['w2']=(a[1]-a[2])/one
+        # Fixed experimental classical profile, NOT a universal Elliott law.
+        if not .382-1e-9<=ratios['w2']<=.618+1e-9: return None
         scores.append(fib_score(ratios['w2'],.382,.618))
     if n>=4:
         if a[3]<=a[1]: return None
@@ -105,6 +107,7 @@ def candidate(p, bars):
     if n>=5:
         if not a[1]<a[4]<a[3]: return None
         ratios['w4']=(a[3]-a[4])/three
+        if not .236-1e-9<=ratios['w4']<=.382+1e-9: return None
         scores.append(fib_score(ratios['w4'],.236,.382))
     if n>=6:
         five=a[5]-a[4]

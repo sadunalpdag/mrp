@@ -13,7 +13,9 @@ The previous feed and indicator research remain unchanged.
   zigzag-like ABC, not every Elliott variant. Wave 2 cannot break the
   origin, wave 4 cannot overlap wave 1, wave 3 cannot be the shortest
   completed impulse. Whole intervening wick ranges are checked.
-- Typical Fibonacci bands are a heuristic, not probabilities or laws.
+- The fixed classical research profile requires wave-2 retracement 38.2–61.8%
+  and wave-4 retracement 23.6–38.2%. These are experimental inclusion
+  rules, not universal Elliott laws or probabilities.
   Prefer continuity with the last count, then longer confirmed structure,
   then Fibonacci fit. Alternative is visible but not traded or scored.
 - A proposed wave 2 is observational only. For later candidate waves,
@@ -36,7 +38,7 @@ The previous feed and indicator research remain unchanged.
   including v2, without restarting or changing the worker. V2 metrics
   are distinct from v1; archive container continues using elliott/v1/.
 
-Reference videos (transcripts reviewed): 
+Reference videos (transcripts reviewed):
 - https://youtu.be/CN3quZ4vKBY — use confirming price/momentum evidence,
   subjective counts, hindsight limitations.
 - https://youtu.be/92YMKnBP2DE — classical impulse, Fib pullbacks,

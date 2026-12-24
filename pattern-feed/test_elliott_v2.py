@@ -20,6 +20,10 @@ class V2Tests(unittest.TestCase):
     def test_hard_rules(self):
         for prices in ([100,120,99],[100,120,108,140,119],[100,120,115,125,122,141]):
             self.assertIsNone(ew.candidate(pivots(prices),fixture(prices)))
+    def test_experimental_fib_bands(self):
+        # Structurally possible, but outside the chosen classical study.
+        for prices in ([100,120,100.5],[100,120,108,145,125]):
+            self.assertIsNone(ew.candidate(pivots(prices),fixture(prices)))
     def test_hidden_breach(self):
         # A low between the wave 1 and 2 pivots secretly breaks origin.
         rows=fixture([100,120,99,108])
