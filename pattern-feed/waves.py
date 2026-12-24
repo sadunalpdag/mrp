@@ -1,6 +1,7 @@
 """Spot Elliott candidates. Each forecast sees closed bars through its issue only."""
 import json, time, threading, math
 import indicators
+import elliott_v2
 from urllib.request import urlopen
 
 FRAMES = {'15m':900,'1h':3600,'4h':14400,'1d':86400}
@@ -64,9 +65,24 @@ def report(rows,end,step):
             history.append(f)
     return dict(end=end,price=bars[-1][3],history=history,indicators=indicators.report(rows,step))
 
+def fetch_v2(pair,step,start,end,limit):
+    tf=next(k for k,v in FRAMES.items() if v==step)
+    url=('https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=%d&startTime=%d&endTime=%d'
+         %(pair,tf,limit,start*1000,end*1000-1))
+    with urlopen(url,timeout=12) as r:
+        return json.load(r)
+
 def refresh(pair,tf,step,end):
     url='https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=160&endTime=%d'%(pair,tf,end*1000-1)
     with urlopen(url,timeout=10) as r: data=report(json.load(r),end,step)
+    try:
+        bars=elliott_v2.update_rows(pair,step,end,fetch_v2)
+        data['v2']=elliott_v2.replay(bars,step)
+    except Exception as e:
+        print('WAVE_V2',pair,tf,type(e).__name__,getattr(e,'code',''),flush=True)
+        with lock:
+            previous=cache.get(pair,{}).get(tf,{}).get('v2')
+        if previous: data['v2']=previous
     with lock: cache[pair][tf]=data
 
 def run():
@@ -74,7 +90,9 @@ def run():
         for tf,step in FRAMES.items():
             for pair in ('BTCUSDT','ETHUSDT'):
                 end=int(time.time()-8)//step*step
-                if cache.setdefault(pair,{}).get(tf,{}).get('end')==end: continue
+                current=cache.setdefault(pair,{}).get(tf,{})
+                expected=min(end,elliott_v2.END//step*step+elliott_v2.HORIZON*step)
+                if current.get('end')==end and current.get('v2',{}).get('asof')==expected: continue
                 try: refresh(pair,tf,step,end)
                 except Exception as e: print('WAVE',pair,tf,type(e).__name__,getattr(e,'code',''),flush=True)
                 time.sleep(.35)

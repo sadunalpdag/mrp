@@ -496,7 +496,7 @@ for(const [pair,parent] of Object.entries({BTCUSDT:btcPanel,ETHUSDT:ethPanel})){
  const research=document.createElement('article')
  research.className='ew research'
  el.after(research)
- el.innerHTML='<b>Elliott Wave · '+pair+'</b><div class="ewTabs"></div><div class="ewBody"></div>'
+ el.innerHTML='<b>Elliott Wave V2 · '+pair+'</b><div class="ewTabs"></div><div class="ewBody"></div>'
  let tf='15m'
  const body=el.lastChild
  function render(){
@@ -504,24 +504,58 @@ for(const [pair,parent] of Object.entries({BTCUSDT:btcPanel,ETHUSDT:ethPanel})){
   const d=data[pair]?.[tf]
   researchRender(research,d,tf)
   if(!d){body.textContent='Kapanmış mumlar bekleniyor…';return}
-  const stale=Date.now()/1000>d.end+steps[tf]+120
-  const hist=d.history, f=hist.at(-1)
-  let html='<div>'+clock(d.end)+' TSİ · '+money(d.price)+' USDT</div>'
-  if(stale) html+='<p>Veri eski · Güncel tahmin yok</p>'
-  else if(!f||f.start!==d.end) html+='<p>Net bir dalga sayımı yok</p>'
-  else {
-   const up=f.target>f.price, color=up?'#61dfbc':'#ff99a5'
-   const pts=[...f.points,f.price,f.target],lo=Math.min(...pts,f.stop),hi=Math.max(...pts,f.stop)
-   const y=v=>24+97*(hi-v)/(hi-lo),x=i=>15+i*284/(pts.length-1),n=pts.length-2
-   html+='<div style="color:'+color+';font-size:18px;font-weight:700">'+f.wave+'. dalga adayı · '+(up?'↑ Yukarı':'↓ Aşağı')+'</div>'
-   html+='<svg viewBox="0 0 314 148" width="100%" role="img" aria-label="Şematik dalga sayımı"><path d="M5 '+y(f.stop)+'H309" stroke="#ed9579" stroke-dasharray="3 5"/><polyline fill="none" stroke="#8dbfff" stroke-width="2" points="'+pts.slice(0,-1).map((v,i)=>x(i)+','+y(v)).join(' ')+'"/><path d="M'+x(n)+' '+y(f.price)+' L299 '+y(f.target)+'" stroke="'+color+'" stroke-width="2" stroke-dasharray="4 3"/>'
-   pts.forEach((v,i)=>{html+='<circle cx="'+x(i)+'" cy="'+y(v)+'" r="4" fill="'+(i>=n?color:'#8dbfff')+'"/><text x="'+x(i)+'" y="'+(y(v)+(y(v)<75?-10:19))+'" fill="#e1eafa" font-size="11" text-anchor="middle">'+(i===n?'Şimdi':i>n?f.wave:i)+'</text>'})
-   html+='</svg><div class="ewRow"><span>'+(up?'Olası tepe':'Olası dip')+' <b style="color:'+color+'">'+money(f.target)+'</b></span><span>Geçersiz <b>'+money(f.stop)+'</b></span></div><div>Şematik · Kesikli çizgi tahmin · Bitiş '+clock(f.start+12*steps[tf])+' TSİ</div>'
+  const v=d.v2;
+  let html='<div>'+clock(d.end)+' TSİ · '+money(d.price)+' USDT</div>';
+  if(!v||v.version!=='elliott-v2-classic-1'){
+   body.innerHTML=html+'<p>V2 verisi hazırlanıyor. Eski sayım gösterilmiyor.</p>';return;
   }
-  const count=k=>hist.filter(h=>h.result===k).length
-  const total=count('hit')+count('fail')+count('expired')
-  html+='<details><summary>Geçmiş test · '+count('hit')+'/'+total+' hedef '+(total?'(%'+Math.round(100*count('hit')/total)+')':'')+'</summary><p>Son 96 kapanış · 12 mum içinde önce hedefe ulaşanlar. Ardışık tahminler örtüşebilir. Belirsiz ve bekleyenler orana dahil değil.</p>'+Object.keys(names).map(k=>names[k]+' '+count(k)).join(' · ')
-  html+='<div class="ewList">'+hist.slice().reverse().map(h=>'<div class="ewRow"><span>'+clock(h.start)+' · '+h.wave+'<br>Hedef '+money(h.target)+'</span><span>'+names[h.result]+'<br>'+(h.resolved?clock(h.resolved):'—')+'</span></div>').join('')+'</div></details>'
+  const expected=Math.min(d.end,Math.floor(v.study_end/steps[tf])*steps[tf]+v.horizon*steps[tf]);
+  const stale=Date.now()/1000>d.end+steps[tf]+120||v.asof!==expected;
+  const f=v.primary,a=v.active;
+  const studyOver=Date.now()/1000>=v.study_end;
+  const reasons={abc_complete:'ABC tamamlandı · yeni ana yapı bekleniyor',no_count:'Klasik yapıya uygun net sayım yok',early_count:'İlk hareket · yeterli dalga onayı yok',already_touched:'Hedef veya geçersizlik daha önce görüldü · yeni tahmin yok',outside_range:'Fiyat tahmin aralığı dışında',outside_study:'Test süresi dışında · yeni tahmin yok',locked:'Sabit tahmin izleniyor',hit:'Hedef görüldü · yeni onaylı dalga bekleniyor',fail:'Tahmin geçersiz · yeni onaylı dalga bekleniyor',both:'Aynı mumda hedef ve geçersizlik · belirsiz',expired:'Süre doldu · yeni onaylı dalga bekleniyor'};
+  html+='<div class="researchMeta">SANAL · Klasik 1–5 / basit ABC · 1,8 ATR + 3 mum onayı<br>Test: '+clock(v.study_start)+' – '+clock(v.study_end)+' TSİ</div>';
+  if(stale) html+='<p style="color:#ff99a5">V2 veri gecikmesi · aktif tahmin gösterilmiyor</p>';
+  else {
+   html+='<p><b>'+ (studyOver?'20 günlük test tamamlandı':reasons[v.reason]||'Sayım bekleniyor')+'</b></p>';
+   const upper=({'15m':'1h','1h':'4h','4h':'1d'})[tf];
+   const u=upper?data[pair]?.[upper]?.v2:null;
+   if(u?.primary&&u.asof===data[pair][upper].end) html+='<div class="researchMeta">Üst periyot ('+labels[upper]+'): '+sideLabel(u.primary.trend)+' ana yapı · '+u.primary.wave+' adayı (bağlam)</div>';
+   if(f){
+    const color=f.side===1?'#61dfbc':'#ff99a5';
+    html+='<div style="font-size:17px;color:'+color+';font-weight:700">'+(f.side===0?'ABC tamamlandı':f.wave+' dalga adayı · '+sideLabel(f.side))+'</div>';
+    const candles=v.candles,pts=f.points;
+    const show=a?.result==='open';
+    const deadline=show?a.start+v.horizon*steps[tf]:v.asof;
+    const minT=Math.min(candles[0][0],pts[0].t),maxT=Math.max(v.asof+steps[tf],deadline);
+    const prices=candles.flatMap(c=>[c[2],c[3]]).concat(pts.map(p=>p.price),show?[...a.band,a.stop]:[]);
+    const low=Math.min(...prices),high=Math.max(...prices),pad=Math.max((high-low)*.12,high*.0002);
+    const x=t=>12+294*(t-minT)/(maxT-minT),y=p=>12+150*(high+pad-p)/(high-low+2*pad);
+    const width=Math.min(5,Math.max(.6,294*steps[tf]/(maxT-minT)*.7));
+    let svg='<svg viewBox="0 0 320 190" width="100%" role="img" aria-label="Kapanmış mumlar ve sabit Elliott dalga sayımı">';
+    for(let i=0;i<3;i++){const p=low+(high-low)*i/2;svg+='<path d="M10 '+y(p)+'H310" stroke="#40516a" opacity=".45"/><text x="308" y="'+(y(p)-2)+'" fill="#91a8c2" font-size="7" text-anchor="end">'+fmt(p)+'</text>'}
+    candles.forEach(([t,o,h,l,c])=>{const col=c>=o?'#4b9f8c':'#bd6974';svg+='<path d="M'+x(t)+' '+y(h)+'V'+y(l)+'" stroke="'+col+'" stroke-width=".7"/><rect x="'+(x(t)-width/2)+'" y="'+Math.min(y(o),y(c))+'" width="'+width+'" height="'+Math.max(.6,Math.abs(y(o)-y(c)))+'" fill="'+col+'"/>'});
+    svg+='<polyline fill="none" stroke="#8dbfff" stroke-width="1.8" points="'+pts.map(p=>x(p.t)+','+y(p.price)).join(' ')+'"/>';
+    pts.forEach((p,i)=>{svg+='<circle cx="'+x(p.t)+'" cy="'+y(p.price)+'" r="3.1" fill="#b6d8ff"/><text x="'+x(p.t)+'" y="'+(y(p.price)+(i%2===0?12:-6))+'" font-size="10" text-anchor="middle" fill="#f1f6ff">'+p.label+'</text>'});
+    if(show){
+      svg+='<rect x="'+x(a.start)+'" y="'+y(a.band[1])+'" width="'+Math.max(1,x(deadline)-x(a.start))+'" height="'+Math.max(1,y(a.band[0])-y(a.band[1]))+'" fill="'+color+'" opacity=".15"/>';
+      svg+='<path d="M'+x(a.start)+' '+y(a.price)+'L'+x(deadline)+' '+y(a.target)+'" stroke="'+color+'" stroke-width="1.7" stroke-dasharray="4 3" fill="none"/><path d="M'+x(a.start)+' '+y(a.stop)+'H'+x(deadline)+'" stroke="#ed9579" stroke-dasharray="3 4"/>';
+    }
+    svg+='<text x="12" y="182" font-size="8" fill="#91a8c2">'+clock(minT)+'</text><text x="307" y="182" text-anchor="end" font-size="8" fill="#91a8c2">'+clock(maxT)+'</text></svg>';
+    html+=svg;
+    if(a){
+      html+='<div class="ewRow"><span>Hedef bölgesi<br><b style="color:'+color+'">'+fmt(a.band[0])+' – '+fmt(a.band[1])+'</b><br>Test hedefi '+fmt(a.target)+'</span><span>Tahmin geçersiz<br><b>'+fmt(a.stop)+'</b><br>Yapı seviyesi '+fmt(a.structure)+'</span></div>';
+      html+='<div class="researchMeta">İlk kayıt '+clock(a.start)+' · Sonuç: '+names[a.result]+' · Bitiş '+clock(a.start+v.horizon*steps[tf])+' TSİ</div>';
+      const c=a.confirmation;html+='<div class="researchMeta">İlk kayıttaki teyit: '+(c.confirmed?'✓ Var':'Yetersiz')+' · RSI '+fmt(c.rsi)+' · MACD/RSI '+(c.momentum?'✓':'—')+' · Mum '+(c.candle?'✓':'—')+' · Yapı '+(c.structure?'✓':'—')+' · Uyumsuzluk '+(c.divergence?'✓':'—')+'</div>';
+    }
+    const ratios=Object.entries(f.ratios).map(([k,r])=>k.replace('w','Dalga ')+' %'+(100*r).toFixed(1)).join(' · ');
+    if(ratios) html+='<div class="researchMeta">Fibonacci oranları: '+ratios+'</div>';
+    if(v.alternative) html+='<div class="researchMeta">Alternatif (işlem/test yok): '+v.alternative.wave+' · '+sideLabel(v.alternative.side)+' · '+fmt(v.alternative.band[0])+' – '+fmt(v.alternative.band[1])+'</div>';
+   }
+  }
+  const stats=s=>{const n=s.hit+s.fail+s.expired;return (n?'%'+(100*s.hit/n).toFixed(1):'—')+' · '+s.hit+'/'+n+' hedef · Açık '+s.open+' · Belirsiz '+s.both};
+  html+='<div class="ewRow"><span>Tüm benzersiz tahminler<br><b>'+stats(v.stats)+'</b></span><span>Teyitli alt grup<br><b>'+stats(v.confirmed_stats)+'</b></span></div>';
+  html+='<details><summary>20 günlük sanal test · son kayıtlar</summary><p>Bir onaylı dalga başına tek sabit tahmin. 12 kapanmış mumda ilk hedef / geçersizlik; aynı mumda ikisi belirsiz, süresi dolan başarısız. Açık ve belirsiz oran dışında. Başarı oranı kâr garantisi değildir.</p><div class="ewList">'+v.history.slice().reverse().map(h=>'<div class="ewRow"><span>'+clock(h.start)+' · '+h.wave+' · '+sideLabel(h.side)+'<br>Hedef '+fmt(h.target)+'</span><span>'+names[h.result]+'<br>'+(h.resolved?clock(h.resolved):'—')+'</span></div>').join('')+'</div></details>';
   const old=body.querySelector('details'),scroll=body.querySelector('.ewList')?.scrollTop
   body.innerHTML=html
   if(old?.open){body.querySelector('details').open=true;body.querySelector('.ewList').scrollTop=scroll||0}
