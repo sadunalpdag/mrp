@@ -412,8 +412,8 @@ def _tabs(sheet):
                       None) or legacy
     signal = next((w for w in tabs
                    if _name(w.title) in ("sinyal", "signal", "signals")), None)
-    if status is None or signal is None:
-        raise ValueError("BOT_STATUS_OR_SINYAL_TAB_MISSING")
+    if status is None:
+        raise ValueError("BOT_STATUS_TAB_MISSING")
     return status, signal, (legacy if legacy is not status else None)
 
 
@@ -596,14 +596,17 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
         return False
     sheet = client.open_by_key(sheet_id)
     status, signal, legacy_status = _tabs(sheet)
-    _ensure_four_risk_columns(sheet, signal, logger)
+    if signal is not None:
+        _ensure_four_risk_columns(sheet, signal, logger)
+    elif logger:
+        logger("[CRASH SHEETS] Sinyal tab missing; publishing Bot Status only")
     # Expand only existing panel tabs; do not create or delete worksheets.
     if getattr(status, "row_count", STATUS_ROWS) < STATUS_ROWS:
         sheet.batch_update({"requests": [{"updateSheetProperties": {
             "properties": {"sheetId": status.id,
                            "gridProperties": {"rowCount": STATUS_ROWS}},
             "fields": "gridProperties.rowCount"}}]})
-    if getattr(signal, "col_count", len(HEADERS)) < len(HEADERS):
+    if signal is not None and getattr(signal, "col_count", len(HEADERS)) < len(HEADERS):
         sheet.batch_update({"requests": [{"updateSheetProperties": {
             "properties": {"sheetId": signal.id,
                            "gridProperties": {"columnCount": len(HEADERS)}},
@@ -623,8 +626,9 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
         return letters
     data = [
         {"range": "'" + status.title.replace("'", "''") + "'!A1:B" + str(STATUS_ROWS), "values": status_rows},
-        {"range": "'" + signal.title.replace("'", "''") + "'!A1:" + column_letter(len(HEADERS)) + str(MAX_ROWS + 1), "values": signal_rows},
     ]
+    if signal is not None:
+        data.append({"range": "'" + signal.title.replace("'", "''") + "'!A1:" + column_letter(len(HEADERS)) + str(MAX_ROWS + 1), "values": signal_rows})
     if legacy_status is not None:
         data.append({
             "range": "'" + legacy_status.title.replace("'", "''") + "'!A1:B" + str(LEGACY_STATUS_ROWS),
@@ -697,7 +701,8 @@ def publish(state, tickers, trading, ws, now, directory, rescore=None, candle_ge
         if logger:
             logger("[CRASH DAILY BOT STATUS] skipped: " + type(exc).__name__)
     sheet.values_batch_update({"valueInputOption": "RAW", "data": data})
-    _format(sheet, status, signal, colors, signal_rows)
+    if signal is not None:
+        _format(sheet, status, signal, colors, signal_rows)
     # D:I is a separate user-controlled parameter area. A:B and Sinyal remain
     # read-only. Sheet control faults must not interrupt reports or live trading.
     try:
@@ -792,7 +797,8 @@ class DashboardPublisher:
                     self.logger("[CRASH SHEETS] Bot Status / Sinyal updated")
             except Exception as exc:
                 # Never log service-account JSON or raw Google error response.
-                self.logger("[CRASH SHEETS] update skipped: " + type(exc).__name__)
+                self.logger("[CRASH SHEETS] update skipped: " + type(exc).__name__ +
+                            (" " + str(exc) if str(exc) in ("SHEETS_TITLE_NOT_EMA_FILTER", "BOT_STATUS_TAB_MISSING") else ""))
             finally:
                 self.lock.release()
         threading.Thread(target=writer, daemon=True, name="crash-sheets-dashboard").start()

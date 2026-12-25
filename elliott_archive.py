@@ -21,6 +21,11 @@ def run():
             with urlopen('https://mrp-pattern-feed.onrender.com/waves',timeout=35) as r:
                 data=json.load(r)
             try:
+                from elliott_ai_compare import offer
+                offer(data,end)
+            except Exception as err:
+                print("EW_AI_OFFER",type(err).__name__,flush=True)
+            try:
                 path,rows,size,status=archive(client,bucket,data,end,int(time.time()))
             except Exception as failure:
                 # Keep the full capture if Parquet storage is temporarily

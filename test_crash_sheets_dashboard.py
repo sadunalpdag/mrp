@@ -343,10 +343,24 @@ class SheetDashboardTests(unittest.TestCase):
         book = Mock()
         book.title = "EMA Filter"
         book.worksheets.return_value = [SimpleNamespace(title="Bot Status", id=1)]
-        with self.assertRaisesRegex(ValueError, "TAB_MISSING"):
-            dash._tabs(book)
+        status, signal, legacy = dash._tabs(book)
+        self.assertEqual(status.title, "Bot Status")
+        self.assertIsNone(signal)
+        self.assertIsNone(legacy)
         self.assertFalse(book.add_worksheet.called)
         self.assertFalse(book.del_worksheet.called)
+
+    def test_status_updates_without_sinyal(self):
+        book = Mock(title="EMA Filter")
+        book.worksheets.return_value = [SimpleNamespace(title="BOT_STATUS", id=1)]
+        client = Mock()
+        client.open_by_key.return_value = book
+        with patch.dict(dash.os.environ, {"GOOGLE_SHEETS_ID": "testing-id"}), patch.object(dash, "_credentials", return_value=(client, "testing-id")), patch.object(dash, "_read_previous", return_value={}), patch.object(dash, "_write_previous"), patch.object(dash.os, "makedirs"):
+            self.assertTrue(dash.publish({"symbols": {}, "history": []}, self.tickers, {}, {}, self.now, "/tmp/test-dashboard"))
+        ranges = [d["range"] for d in book.values_batch_update.call_args.args[0]["data"]]
+        self.assertIn("'BOT_STATUS'!A1:B39", ranges)
+        self.assertFalse(any("Sinyal" in r for r in ranges))
+        self.assertFalse(book.add_worksheet.called)
 
     def test_wrong_workbook_is_rejected(self):
         book = Mock()

@@ -14,6 +14,7 @@ DAILY_LOSS=.01
 FEE=.0005   # paper assumptions, not an exchange account quote
 SLIP=.0001
 HOLD=1800
+INTERVAL=900  # One shared market/AI decision per 15-minute slot
 ZONE=ZoneInfo("Europe/Paris")
 LEGACY_VERSION="btc-scalp-paper-v2-1"
 PROMPT_VERSION="btc-scalp-paper-v2-2"
@@ -299,7 +300,7 @@ def run():
                         event(sc,"decision",st["last_slot"],decision="WAIT",reason="Önceki karar yeniden başlatma nedeniyle tamamlanmadı",gate="INTERRUPTED",balance=sc["balance"]);collect(st,sc)
                     st["last"]={"t":st["last_slot"]}
                 save(path,st)
-            slot=int((time.time()-10)//180)*180
+            slot=int((time.time()-10)//INTERVAL)*INTERVAL
             if slot>st["last_slot"]:
                 step(st,path,slot)
                 try:
@@ -311,4 +312,4 @@ def run():
                 try:publish(st);last_published=st["last_slot"];print("BTC_SCALP_V2 SHEET_OK",last_published,flush=True)
                 except Exception as exc:print("BTC_SCALP_V2 SHEET_ERROR",type(exc).__name__,flush=True)
         except Exception as exc:print("BTC_SCALP_V2 ERROR",type(exc).__name__,flush=True)
-        time.sleep(max(2,min(30,180-(time.time()-10)%180)))
+        time.sleep(max(2,min(30,INTERVAL-(time.time()-10)%INTERVAL)))
