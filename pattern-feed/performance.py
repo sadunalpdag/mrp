@@ -163,8 +163,8 @@ def formation():
     # Drop internal signal IDs. Recent trade/signal rows only; rates use all retained rows.
     out={mode:[[r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]] for r in rows if r[0]==mode][:100] for mode in ("GERCEK","SANAL")}
     return dict(summaries=summaries,rows=out,comparison=comparison(rows,morning_info),ts=int(time.time()))
-def stma():
-    raw=read_sheet("STMA_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
+def st():
+    raw=read_sheet("ST_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
     rows=[];seen=set()
     for row in raw:
         r=(row+[""]*13)[:13]
@@ -177,5 +177,5 @@ def stma():
     for tf in ("15m","1h","4h"):
         for direction in ("BUY","SELL"):
             sub=[r for r in rows if r[2]==tf and r[4]==direction]
-            out.append(dict(tf=tf,direction=direction,h8=summary(sub,11),h24=summary(sub,12)))
+            out.append(dict(tf=tf,direction=direction,h8=summary(sub,11),h24=summary(sub,12),missing8=sum(r[11]=="NO_DATA" for r in sub),missing24=sum(r[12]=="NO_DATA" for r in sub)))
     return dict(summaries=out,rows=[r[1:] for r in rows[:100]],ts=int(time.time()))

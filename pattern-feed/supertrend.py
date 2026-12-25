@@ -322,7 +322,7 @@ def publish(connected):
     for coin in universe:
         s=coin['symbol']
         st=states.get(s)
-        coins.append(dict(**coin,side=st['side'] if st and st['end']==end else None,ma=st.get('ma_side') if st and st['end']==end else None))
+        coins.append(dict(**coin,side=st['side'] if st and st['end']==end else None,ma=st.get('ma_side') if st and st['end']==end else None,price=st.get('prev') if st and st['end']==end else None))
         if st:
             events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st['events'] if e['time']>end-DAY)
             ma_events.extend(dict(rank=coin['rank'],symbol=s,**e) for e in st.get('ma_events',[]) if e['time']>end-DAY)
