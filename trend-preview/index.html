@@ -66,6 +66,9 @@ body:has(#performanceV2:not([hidden])){max-width:1450px}
 #performanceV2 .cmp-table td.cmp-up{background:#155b40;border-color:#27885e;color:#e4ffef}
 #performanceV2 .cmp-table td.cmp-down{background:#812f39;border-color:#ba4f59;color:#fff0f0}
 #performanceV2 .cmp-table td.cmp-neutral{background:#192538;color:#bac6d6}
+#performanceV2 .cmp-table td.cmp-allowed{outline:2px solid #43e89b;outline-offset:-2px}
+#performanceV2 .cmp-cell .cmp-rule{color:#d8ffe8;background:#125438;border:1px solid #3cd390;border-radius:5px;font-size:10px;font-weight:700;line-height:1.25;white-space:normal;max-width:130px;padding:4px 5px;margin:5px auto 0}
+#performanceV2 .cmp-policy-note{background:#112e26;color:#c4e9d7;border:1px solid #287657;border-radius:9px;padding:10px;font-size:12px;line-height:1.5}
 @media(max-width:600px){
  body:has(#performanceV2:not([hidden])){width:100%;padding-inline:4vw}
  body:has(#performanceV2:not([hidden])) #pages{width:100%}
@@ -461,7 +464,7 @@ function perfRate(x,target){
 }
 function perfDate(t){return new Date(t).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'})}
 function outcome(x){return ({TP:'TP',NO_TP:'TP yok',EXTERNAL:'Harici kapanış',PENDING:'Bekliyor',NO_ENTRY:'Giriş yok',NOT_TRACKED:'İzlenmiyor'})[x]||x||'Bekliyor'}
-const comparePatterns=[['bull-flag','Bull Flag'],['bull-pennant','Bull Pennant'],['bear-flag','Bear Flag'],['bear-pennant','Bear Pennant'],['Hammer','Hammer']];
+const comparePatterns=[['bull-flag','Bull Flag'],['bull-pennant','Bull Pennant'],['bear-flag','Bear Flag'],['bear-pennant','Bear Pennant'],['Hammer','Hammer'],['Morning Star','Morning Star']];
 const compareStates=['BUY/BUY','SELL/SELL','BUY/SELL','SELL/BUY','UNKNOWN'];
 function cmpSum(rows,pattern,state,slot,tf,day,horizon){
  let n=0,hit=0,i=horizon==='24'?7:5;
@@ -480,6 +483,20 @@ function cmpCell(before,now){
  delta.textContent=d===null?'Karşılaştırma yok':(d>0?'+':'')+d.toLocaleString('tr-TR',{maximumFractionDigits:1})+' yp';
  delta.className='cmp-delta';td.append(old,current,delta);return td;
 }
+const compareTfLabel={'15m':'15dk','1h':'1s','4h':'4s','1d':'1g','all':'Tüm TF'};
+function permittedRules(pattern,state,slot,tf){
+ if(!state||state==='UNKNOWN'||slot===null)return [];
+ return (compareData?.rules?.rules||[]).filter(r=>r.pattern===pattern&&r.state===state&&r.slot===slot&&(tf==='all'||r.tf==='all'||r.tf===tf)&&
+    (pattern!=='Morning Star'||compareData.rules.morningEnabled));
+}
+function markAllowed(cell,rules){
+ if(!rules.length)return;
+ cell.classList.add('cmp-allowed');
+ const tag=document.createElement('span');tag.className='cmp-rule';
+ const conditions=[...new Set(rules.map(r=>r.tf==='all'?'Tüm TF':(compareTfLabel[r.tf]||r.tf)+' · '+r.direction))];
+ tag.textContent='ALIM İZNİ · '+conditions.join(' / ');cell.append(tag);
+ cell.title='Gerçek LONG kuralı; sinyal ve limit kontrolleri ayrıca geçilmelidir.';
+}
 function cmpMatrix(root,title,before,now,patterns,tf,day,horizon,states=compareStates){
  const h=document.createElement('h3');h.textContent=title;root.append(h);
  const sc=document.createElement('div');sc.className='cmp-scroll';sc.tabIndex=0;sc.setAttribute('role','region');sc.setAttribute('aria-label',title);
@@ -487,7 +504,7 @@ function cmpMatrix(root,title,before,now,patterns,tf,day,horizon,states=compareS
  const thead=table.createTHead(),head=thead.insertRow();
  for(const label of ['TSİ',...patterns.map(p=>p[1])]){const th=document.createElement('th');th.textContent=label;th.scope='col';head.append(th)}
  const body=table.createTBody();
- const row=(state,slot,label)=>{let tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=label;tr.append(th);for(const [p] of patterns)tr.append(cmpCell(cmpSum(before,p,state,slot,tf,day,horizon),cmpSum(now,p,state,slot,tf,day,horizon)))};
+ const row=(state,slot,label)=>{let tr=body.insertRow(),th=document.createElement('th');th.scope='row';th.textContent=label;tr.append(th);for(const [p] of patterns){const cell=cmpCell(cmpSum(before,p,state,slot,tf,day,horizon),cmpSum(now,p,state,slot,tf,day,horizon));markAllowed(cell,permittedRules(p,state,slot,tf));tr.append(cell)}};
  row(null,null,'Tümü');
  for(const state of states){
   if(state==='UNKNOWN'&&!(before||[]).concat(now||[]).some(r=>r[2]===state))continue;
@@ -499,18 +516,28 @@ function cmpMatrix(root,title,before,now,patterns,tf,day,horizon,states=compareS
 function renderComparison(){
  const root=document.getElementById('cmpMatrices'),section=document.getElementById('perfCompare');section.hidden=!compareData;
  if(!compareData){root.replaceChildren();return}
- const {baseline:b,current:c,counters:k}=compareData;
+ const {baseline:b,current:c,counters:k,morning:m,rules:policy}=compareData;
  const tf=document.getElementById('cmpTF').value,day=document.getElementById('cmpDay').value,h=document.getElementById('cmpH').value;
  const selected=document.getElementById('cmpSelected').checked;
  document.getElementById('cmpSelectedLabel').hidden=compareReal;
  const notes=document.getElementById('cmpNotes');
- notes.textContent='Sabit eski referans: '+perfDate(Date.parse(b.cutoff))+' öncesi · '+b.counts.paper+' sonuçlu sanal kayıt. Yeni: V2, son 21 gün. Yeşil: artış, kırmızı: düşüş, gri: eşit veya veri yok. yp = yüzde puan. Hücreler %1 TP; 0/0 başarı değildir.';
+ notes.textContent='Sabit eski referans: '+perfDate(Date.parse(b.cutoff))+' öncesi · '+b.counts.paper+' sonuçlu sanal kayıt. Yeni: V2, son 21 gün. Yeşil: artış, kırmızı: düşüş, gri: eşit veya veri yok. yp = yüzde puan. Hücreler %1 TP; 0/0 başarı değildir. Yeşil ALIM İZNİ etiketi, başarı renginden bağımsız olarak gerçek LONG kuralına izin verilen saat/TF/yönü gösterir.';
  root.replaceChildren();
+ if(policy){
+  const box=document.createElement('p');box.className='cmp-policy-note';
+  box.textContent='ALIM İZNİ = kodda izinli koşul (emir garantisi değil). Bull: yeni NEAR (0,80–1, tam tutar) veya FORMING (0–0,80 hariç, yarım tutar); Hammer: onaylı mum ve etiketteki BTC yönü. Morning Star: '+(policy.morningEnabled?'1 saat, BUY/BUY ve Yukarı; mevcut kural açık.':'Gerçek kapalı, sanal izleme.')+' Bear ve STMA 20: yalnız sanal. ETH takipte; alım filtresi değil.';
+  root.append(box);
+ }
+ if(m){
+  const note=document.createElement('p');note.className='cmp-notice';
+  note.textContent=m.available?'Morning Star: '+m.paper+' yeni sanal, '+m.selected+' mevcut alım filtresine uygun, '+m.closed+' doğrulanmış gerçek kapanış. Gerçek açık işlemleri bu kapanış kaynağından göremiyoruz; adaylar dolum yok sayılmaz.':'Morning Star güncel verisi alınamadı; eski referans sabit, yeni oran bilinmiyor.';
+  root.append(note);
+ }
  if(compareReal){
-  const text=document.createElement('p');text.className='cmp-notice';text.textContent='Adaylar (tüm TF/günler): '+k.eligible+' · Gerçek dolan: '+k.filled+' · Dolum kaydı yok: '+k.no_fill+'. Dolum olmayanın nedeni (ör. işlem limiti) mevcut kayıtta doğrulanamıyor.';root.append(text);
+  const text=document.createElement('p');text.className='cmp-notice';text.textContent='V2 adayları (Morning Star hariç, tüm TF/günler): '+k.eligible+' · Gerçek dolan: '+k.filled+' · Dolum kaydı yok: '+k.no_fill+'. Dolum olmayanın nedeni (ör. işlem limiti) mevcut kayıtta doğrulanamıyor.';root.append(text);
   const p=comparePatterns.filter(x=>!x[0].startsWith('bear'));
   cmpMatrix(root,'Gerçek dolan · gerçek TP',b.real,c.real,p,tf,day,h);
-  const note=document.createElement('p');note.className='cmp-notice';note.textContent='Eski gerçek: '+b.counts.real+' doğrulanmış kapanış; '+b.counts.linked+' tanesi formasyon ve BTC bağlamıyla eşleşti. Diğer '+b.counts.unmapped+' işlem yalnız toplam Bull kıyasına dahil. Bear gerçek kapalı; Hammer eski gerçek referansı yok.';root.append(note);
+  const note=document.createElement('p');note.className='cmp-notice';note.textContent='Eski gerçek: '+b.counts.real+' doğrulanmış kapanış; '+b.counts.linked+' tanesi formasyon ve BTC bağlamıyla eşleşti. Diğer '+b.counts.unmapped+' işlem yalnız toplam Bull kıyasına dahil. Bear gerçek kapalı; Hammer eski gerçek referansı yok. Morning Star: '+(b.morning?.real||0)+' eski gerçek kapanış; '+(b.morning?.linked||0)+' BTC bağlamıyla eşleşti.';root.append(note);
   cmpMatrix(root,'Gerçek Bull · tüm eski kapanışlar',b.realAll,c.realAll,[['Bull (toplam)','Bull toplam']],tf,day,h,[]);
   cmpMatrix(root,'Gerçek filtreye uyan tüm adaylar · sanal TP',b.paper,c.eligible,p,tf,day,h);
  }else{
@@ -535,13 +562,13 @@ async function refreshPerformance(){
    perfTable('perfSummary',['TF','Dönüş','8s TP / N','8s başarı','24s TP / N','24s başarı','Bekleyen 24s'],d.summaries.map(x=>[x.tf,x.direction==='BUY'?'SELL → BUY':'BUY → SELL',x.h8.hit+' / '+x.h8.n,perfRate(x.h8),x.h24.hit+' / '+x.h24.n,perfRate(x.h24),x.h24.pending]));
    perfTable('perfDetails',['Coin','TF','TSİ','Yön','Giriş','TP','BTC ST','BTC STMA','ETH ST','ETH STMA','8s','24s'],d.rows.map(r=>[r[0],r[1],perfDate(r[2]),r[3],r[4],r[5],r[6],r[7],r[8],r[9],outcome(r[10]),outcome(r[11])]));
  }else{
-   info.textContent=(real?'Yalnız V2 gerçek dolan emirler. Harici kapanışlar doğrulanmış TP sayılmaz; net kâr oranı değildir.':'Tüm yeni Bull/Bear Flag, Pennant ve Hammer sanal kayıtları; seçilen filtreler ayrıca.')+' · 21 günlük görünüm · hedef: 8 saatte %1 TP';
+   info.textContent=(real?'V2 gerçek dolan emirler ve Morning Star doğrulanmış kapanışları. Harici kapanışlar doğrulanmış TP sayılmaz; net kâr oranı değildir.':'Tüm yeni Bull/Bear Flag, Pennant, Hammer ve Morning Star sanal kayıtları; seçilen filtreler ayrıca.')+' · 21 günlük görünüm · hedef: 8 saatte %1 TP';
    compareData=d.comparison||null;compareReal=real;renderComparison();
    const mode=real?'GERCEK':'SANAL', data=d.summaries.filter(x=>x.mode===mode&&(!real||x.group!=='Bear'));
-   perfTable('perfSummary',['Grup','Filtre','Gün','Hedef','8s TP/N','8s başarı','24s TP/N','24s başarı','Harici','Bekleyen','Bugün TP'],data.map(x=>[x.group,x.selected?'V2':'Tümü',x.part,x.target+'%',x.h8.hit+' / '+x.h8.n,perfRate(x.h8,x.target),x.h24.hit+' / '+x.h24.n,perfRate(x.h24,x.target),x.h8.external,x.h8.pending,x.today_tp+(x.group==='Hammer'?' / 6':'')]));
+   perfTable('perfSummary',['Grup','Filtre','Gün','Hedef','8s TP/N','8s başarı','24s TP/N','24s başarı','Harici','Bekleyen','Bugün TP'],data.map(x=>[x.group,x.selected?(x.group==='Morning Star'?'Mevcut kural':'V2'):'Tümü',x.part,x.target==null?'—':x.target+'%',x.h8.hit+' / '+x.h8.n,perfRate(x.h8,x.target),x.h24.hit+' / '+x.h24.n,perfRate(x.h24,x.target),x.h8.external,x.h8.pending,x.today_tp+(x.group==='Hammer'?' / 6':'')]));
    const all=data.filter(x=>x.selected&&x.part==='Tümü');
    lead.hidden=false;lead.textContent='İlk tetik (BTC / ETH):\n'+all.map(x=>x.group+' · ST '+x.st_first.BTC+'/'+x.st_first.ETH+' · STMA '+x.ma_first.BTC+'/'+x.ma_first.ETH).join('\n')+(real?'\nBear gerçek kapalı.':'\nBear sanal; düşük örnek sayısı gelecekteki başarıyı garanti etmez.');
-   const details=d.rows[mode].map(r=>[real?'GERÇEK DOLDU':'SANAL',r]);
+   const details=d.rows[mode].map(r=>[real?(r[1]==='Morning Star'?'GERÇEK KAPANDI':'GERÇEK DOLDU'):'SANAL',r]);
    if(real)for(const r of d.comparison?.unfilled||[])details.push(['ADAY · DOLUM YOK',r]);
    details.sort((a,b)=>b[1][3]-a[1][3]);
    perfTable('perfDetails',['Kaynak','Coin','Formasyon','TF','TSİ','V2','Gün','BTC ST','BTC STMA','BTC yön','ETH ST','ETH STMA','ETH yön','ST ilk','STMA ilk','8s','24s','Gerçek kapanış','Giriş','TP'],details.map(([src,r])=>[src,r[0],r[1],r[2],perfDate(r[3]),r[4],r[5],...r.slice(6,14),outcome(r[14]),outcome(r[15]),r[16],r[17],r[18]]));

@@ -25,7 +25,60 @@ def summary(rows,index):
     return dict(n=n,hit=hit,miss=miss,external=external,pending=outcomes.count("PENDING")+outcomes.count(""),rate=round(100*hit/n,2) if n else None)
 # Frozen reference contains only aggregate counts; never historical order identifiers.
 BASELINE=json.loads(Path(__file__).with_name("formation_baseline.json").read_text())
-def comparison(rows):
+RULES=json.loads(Path(__file__).with_name("formation_rules_snapshot.json").read_text())
+CUTOFF=int(datetime.fromisoformat(BASELINE["cutoff"].replace("Z","+00:00")).timestamp()*1000)
+MORNING_HEADERS=["ID","Coin","Pattern","TF","Entry Paris","Entry UTC","Entry","TP +1%","8h deadline UTC","Status","TP reached","TP time UTC","8h close","8h return %","Max up %","Max down %","Bars","Source","Notes","BTC 15 dk (TSİ)","BTC ST / ST MA","BTC sanal yön","Bull / 4","Bear / 4","BTC örüntü","BTC son kapanış","Yön kaynağı"]
+CLOSE_HEADERS=["İşlem ID","Coin","Strateji","Zaman dilimi","Sinyal durumu","Position","Kapanış nedeni","Giriş (Paris)","Kapanış (Paris)","Kapanış süresi (saat)","TP süresi (saat)","Giriş ort. fiyat","TP hedef fiyat","TP hedef %","Gerçek TP ort. fiyat","Kapanış doğrulaması","Zaman kaynağı","İşlem durumu"]
+def iso_ms(s):
+    try:
+        t=datetime.fromisoformat(s.replace("Z","+00:00"))
+        if t.tzinfo is None:return None
+        return int(t.timestamp()*1000)
+    except (TypeError,ValueError,AttributeError):return None
+def part(t):
+    return "Hafta sonu" if datetime.fromtimestamp(t/1000,TR).weekday()>=5 else "Hafta içi"
+def morning_rows(now):
+    """Paper observations and verified closed trades; no assumption that no close means no fill."""
+    source=read_sheet("HAMMER_MORNING_STAR","A1:AI",MORNING_HEADERS)
+    closed=read_sheet("Kapanan İşlemler","A1:R",CLOSE_HEADERS)
+    papers={}; result=[]; hit=0
+    cutoff=max(CUTOFF,now-21*86400000)
+    for row in source:
+        r=(row+[""]*35)[:35]
+        if r[2]!="Morning Star" or not r[0] or r[0] in papers or not re.fullmatch("[A-Z0-9]{1,30}USDT",r[1]):continue
+        t=iso_ms(r[5])
+        if t is None:continue
+        st,ma=(r[20].split("/") if r[20] in ("BUY/BUY","BUY/SELL","SELL/BUY","SELL/SELL") else ("",""))
+        # Current legacy policy requires 1h confirmed, double BUY and direction Yukarı.
+        selected=RULES["morningEnabled"] and r[3]=="1h" and (st,ma)==("BUY","BUY") and r[21]=="Yukarı"
+        tp=iso_ms(r[11])
+        outcome="TP" if r[10]=="YES" and tp is not None and t<=tp<=t+8*3600000 else "NO_TP" if r[9]=="DONE" and r[10]=="NO" else "PENDING"
+        rr=["SANAL",r[0],r[1],r[2],r[3],t,"YES" if selected else "NO",part(t),st,ma,r[21],*r[28:33],outcome,"NOT_TRACKED","","","",r[6],r[7]]
+        papers[r[0]]=rr
+        if cutoff<=t<=now:result.append(rr)
+    seen=set()
+    for row in closed:
+        r=(row+[""]*18)[:18]
+        if r[2]!="Morning Star" or not r[0] or r[0] in seen or not re.fullmatch("[A-Z0-9]{1,30}USDT",r[1]):continue
+        entry=iso_ms(r[7]);end=iso_ms(r[8])
+        if entry is None or end is None or not cutoff<=entry<=end<=now:continue
+        try:
+            if float(r[13].replace(",","."))!=1:continue
+        except (ValueError,AttributeError):continue
+        if r[15]=="TP_FILLED":
+            try:hrs=float(r[10].replace(",","."));assert hrs>=0
+            except (ValueError,AttributeError,AssertionError):continue
+            out=["TP" if hrs<=h else "NO_TP" for h in (8,24)]
+        elif r[15] in ("PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS"):
+            out=["NO_TP" if end-entry>=h*3600000 else "EXTERNAL" for h in (8,24)]
+        else:continue
+        p=papers.get(r[0].split(":")[-1]);t=p[5] if p else entry
+        context=p[8:16] if p else [""]*8
+        seen.add(r[0])
+        result.append(["GERCEK",r[0],r[1],"Morning Star",r[3],t,"YES",part(t),*context,*out,r[15],entry,end if r[15]=="TP_FILLED" else "",r[11],r[12]])
+    return result,{"available":True,"paper":sum(r[0]=="SANAL" for r in result),"selected":sum(r[0]=="SANAL" and r[6]=="YES" for r in result),"closed":sum(r[0]=="GERCEK" for r in result)}
+
+def comparison(rows,morning=None):
     modes={k:{} for k in ("paper","selected","real","eligible","realAll")}
     eligible=[]; actual={r[1] for r in rows if r[0]=="GERCEK"}
     counters={"eligible":0,"filled":0,"no_fill":0}
@@ -47,6 +100,8 @@ def comparison(rows):
             add("paper",r)
             if r[6].upper()=="YES":
                 add("selected",r)
+                if r[3]=="Morning Star":
+                    add("eligible",r)  # Closed-only real source: do not infer that an open signal is unfilled.
                 if bull or r[3]=="Hammer":
                     add("eligible",r)
                     filled="formation2:"+r[1] in actual
@@ -56,7 +111,7 @@ def comparison(rows):
                     if not filled:
                         eligible.append([r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]])
     return {"baseline":BASELINE,"current":{m:[list(k)+v for k,v in vals.items()] for m,vals in modes.items()},
-            "counters":counters,"unfilled":eligible[:100]}
+            "counters":counters,"unfilled":eligible[:100],"rules":RULES,"morning":morning or {"available":False}}
 
 def formation():
     source=read_sheet("FORMASYON_V2","A1:W",["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"])
@@ -69,10 +124,18 @@ def formation():
         except ValueError:continue
         if t<time.time()*1000-21*86400000:continue
         seen.add(r[1]);r[5]=t;rows.append(r)
+    try:
+        morning,morning_info=morning_rows(int(time.time()*1000))
+        rows.extend(morning)
+    except Exception as exc:
+        # Do not disrupt the existing V2 dashboard if a secondary worksheet is unavailable.
+        print("[MORNING STAR FEED]",type(exc).__name__,flush=True)
+        morning_info={"available":False}
+    rows.sort(key=lambda r:r[5],reverse=True)
     summaries=[]
     for mode in ("GERCEK","SANAL"):
         for selected in ([True] if mode=="GERCEK" else [False,True]):
-            for group,types in (("Bull",("bull-flag","bull-pennant")),("Bear",("bear-flag","bear-pennant")),("Hammer",("Hammer",))):
+            for group,types in (("Bull",("bull-flag","bull-pennant")),("Bear",("bear-flag","bear-pennant")),("Hammer",("Hammer",)),("Morning Star",("Morning Star",))):
                 for part in ("Tümü","Hafta içi","Hafta sonu"):
                     subset=[r for r in rows if r[0]==mode and r[3] in types and (not selected or r[6].upper()=="YES") and (part=="Tümü" or r[7]==part)]
                     days={}
@@ -81,13 +144,13 @@ def formation():
                             day=datetime.fromtimestamp(r[5]/1000,TR).date().isoformat()
                             days[day]=days.get(day,0)+1
                     today=datetime.now(TR).date().isoformat()
-                    summaries.append(dict(mode=mode,selected=selected,group=group,part=part,target=TARGET[group],
+                    summaries.append(dict(mode=mode,selected=selected,group=group,part=part,target=TARGET.get(group),
                                           h8=summary(subset,16),h24=summary(subset,17),today_tp=days.get(today,0),
                                           st_first={x:sum(r[14]==x for r in subset) for x in ("BTC","ETH","Aynı")},
                                           ma_first={x:sum(r[15]==x for r in subset) for x in ("BTC","ETH","Aynı")}))
     # Drop internal signal IDs. Recent trade/signal rows only; rates use all retained rows.
     out={mode:[[r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]] for r in rows if r[0]==mode][:100] for mode in ("GERCEK","SANAL")}
-    return dict(summaries=summaries,rows=out,comparison=comparison(rows),ts=int(time.time()))
+    return dict(summaries=summaries,rows=out,comparison=comparison(rows,morning_info),ts=int(time.time()))
 def stma():
     raw=read_sheet("STMA_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
     rows=[];seen=set()
