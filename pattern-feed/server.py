@@ -126,13 +126,14 @@ AI_HEADER=["pair","tf","model","slots","available","signals","direction_hit","di
           "tp72","n72","worst_mae","paired_hit","paired_n","latest_wave","latest_side",
           "latest_target","latest_stop","latest_utc","study_start","study_end","updated",
           "requests_today","tokens_today","api_model","prompt_version","gap_n"]
-def read_elliott_ai():
+def read_elliott_ai_sheet():
     args=urlencode(dict(tqx='out:json',sheet='Elliott AI Compare',range='A1:AJ25',headers='1'))
     url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
     with urlopen(url,timeout=15) as r:
         raw=r.read(200001).decode('utf-8')
     if len(raw)>200000: raise ValueError("oversize")
     prefix='google.visualization.Query.setResponse('
+    if prefix not in raw: raise ValueError('missing gviz response')
     start=raw.index(prefix)+len(prefix)
     obj=json.loads(raw[start:raw.rindex(')')])
     if obj.get('status')!='ok': raise ValueError("sheet unavailable")
@@ -147,7 +148,55 @@ def read_elliott_ai():
         records.append(d)
     if len(records)!=24 or len({(d['pair'],d['tf'],d['model']) for d in records})!=24:
         raise ValueError("incomplete report")
-    return {"rows":records,"updated":max(d["updated"] for d in records)}
+    return {"rows":records,"updated":max(d["updated"] for d in records),"status":"ok"}
+
+# The research producer is independent of this HTTP service. Never invent
+# historical counts when its public spreadsheet has not been published.
+def elliott_ai_unavailable(reason):
+    now=int(time.time())
+    try:
+        snapshot=json.loads(waves.data())
+    except (ValueError, TypeError):
+        snapshot={}
+    rows=[]
+    for pair in ('BTCUSDT','ETHUSDT'):
+        for tf,step in (('15m',900),('1h',3600),('4h',14400),('1d',86400)):
+            series=snapshot.get(pair,{}).get(tf,{})
+            study=series.get('comparison_v2',{})
+            asof=study.get('asof')
+            f=study.get('active') or {}
+            # Display only a genuinely current, open V2 comparison forecast.
+            valid=(asof==series.get('end') and isinstance(asof,int)
+                   and 0<=now-asof<step+180
+                   and f.get('result')=='open' and f.get('side') in (-1,1)
+                   and all(isinstance(x,(int,float)) and not isinstance(x,bool)
+                           and 0<x<float('inf') for x in (series.get('price'),f.get('target'),f.get('stop'))))
+            if valid:
+                valid=f['side']*(f['target']-series['price'])>0 and f['side']*(series['price']-f['stop'])>0
+            for model in ('V2','Gemini','Hybrid'):
+                d=dict.fromkeys(AI_HEADER)
+                d.update(pair=pair,tf=tf,model=model,study_start=waves.AI_START,
+                         study_end=waves.AI_END,updated=now,requests_today='—',
+                         tokens_today=0,api_model='karşılaştırma kaynağı yok; geçmiş metrikler mevcut değil',
+                         prompt_version='elliott-ai-v1')
+                if model=='V2' and valid:
+                    d.update(latest_wave=f.get('wave'),latest_side=f['side'],
+                             latest_target=f['target'],latest_stop=f['stop'],latest_utc=asof)
+                rows.append(d)
+    return {'rows':rows,'updated':now,'status':'unavailable','reason':reason,
+            'metrics_available':False,'v2_source':'current comparison snapshot only'}
+
+def read_elliott_ai():
+    try:
+        return read_elliott_ai_sheet()
+    except Exception as exc:
+        # Only log a controlled validation reason; no raw sheet content or URL.
+        reasons={'oversize','missing gviz response','sheet unavailable','header',
+                 'invalid category','incomplete report'}
+        reason=str(exc) if isinstance(exc,ValueError) and str(exc) in reasons else type(exc).__name__
+        print('ELLIOTT_AI_SOURCE',reason,flush=True)
+        return elliott_ai_unavailable(reason)
+
 predict_lock=threading.Lock()
 predict_cache=None
 predict_until=0
