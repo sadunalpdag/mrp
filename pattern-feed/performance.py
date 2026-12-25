@@ -21,7 +21,7 @@ def stamp(s):
 def summary(rows,index):
     outcomes=[r[index] for r in rows]
     hit=outcomes.count("TP");miss=outcomes.count("NO_TP");external=outcomes.count("EXTERNAL")
-    n=hit+miss+external
+    n=hit+miss
     return dict(n=n,hit=hit,miss=miss,external=external,pending=outcomes.count("PENDING")+outcomes.count(""),rate=round(100*hit/n,2) if n else None)
 # Frozen reference contains only aggregate counts; never historical order identifiers.
 BASELINE=json.loads(Path(__file__).with_name("formation_baseline.json").read_text())
@@ -69,8 +69,8 @@ def morning_rows(now):
             try:hrs=float(r[10].replace(",","."));assert hrs>=0
             except (ValueError,AttributeError,AssertionError):continue
             out=["TP" if hrs<=h else "NO_TP" for h in (8,24)]
-        elif r[15] in ("PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS"):
-            out=["NO_TP" if end-entry>=h*3600000 else "EXTERNAL" for h in (8,24)]
+        elif r[15] in ("PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS") or r[17]=="KAPANDI":
+            out=["EXTERNAL","EXTERNAL"]
         else:continue
         p=papers.get(r[0].split(":")[-1]);t=p[5] if p else entry
         context=p[8:16] if p else [""]*8
@@ -89,7 +89,7 @@ def comparison(rows,morning=None):
         key=(kind or r[3],r[4],state or pair,d.hour//4,"weekend" if d.weekday()>=5 else "weekday")
         counts=modes[mode].setdefault(key,[0,0,0,0])
         for i,out in enumerate((r[16],r[17])):
-            if out in ("TP","NO_TP","EXTERNAL"):
+            if out in ("TP","NO_TP"):
                 counts[2*i]+=int(out=="TP");counts[2*i+1]+=1
     for r in rows:
         bull=r[3] in ("bull-flag","bull-pennant")
@@ -125,6 +125,28 @@ def comparison(rows,morning=None):
     return {"baseline":BASELINE,"current":{m:[list(k)+v for k,v in vals.items()] for m,vals in modes.items()},
             "counters":counters,"unfilled":eligible[:100],"rules":RULES,"morning":morning or {"available":False},"morningResearch":research}
 
+EXTERNAL_HEADERS=["ID","Coin","Pattern","TF","Actual fill UTC ms","External close UTC ms","Entry","Target","8h market TP","24h market TP"]
+
+def external_followups(now):
+    raw=read_sheet("FORMASYON_HARICI_SANAL","A1:J",EXTERNAL_HEADERS)
+    result=[];seen=set()
+    for row in raw:
+        r=(row+[""]*10)[:10]
+        if not r[0] or r[0] in seen or not re.fullmatch("[A-Z0-9]{1,30}USDT",r[1]):continue
+        try:t=stamp(r[4])
+        except ValueError:continue
+        if not now-21*86400000<=t<=now:continue
+        try:closed=stamp(r[5])
+        except ValueError:closed=None
+        r[4]=t;r[5]=closed
+        seen.add(r[0]);result.append(r)
+    permitted=("TP","NO_TP","PENDING","NO_DATA","AMBIGUOUS")
+    for r in result:
+        r[8:10]=[x if x in permitted else "NO_DATA" for x in r[8:10]]
+    result.sort(key=lambda r:r[4],reverse=True)
+    return dict(available=True,total=len(result),h8=summary(result,8),h24=summary(result,9),
+                rows=[r[1:] for r in result[:100]])
+
 def formation():
     source=read_sheet("FORMASYON_V2","A1:W",["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"])
     rows=[];seen=set()
@@ -135,6 +157,9 @@ def formation():
         try:t=stamp(r[5])
         except ValueError:continue
         if t<time.time()*1000-21*86400000:continue
+        # Compatibility with snapshots written before external outcomes were separated.
+        if r[0]=="GERCEK" and r[18] in ("EXTERNAL","PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS"):
+            r[16:18]=["EXTERNAL","EXTERNAL"]
         seen.add(r[1]);r[5]=t;rows.append(r)
     try:
         morning,morning_info=morning_rows(int(time.time()*1000))
@@ -162,7 +187,12 @@ def formation():
                                           ma_first={x:sum(r[15]==x for r in subset) for x in ("BTC","ETH","Aynı")}))
     # Drop internal signal IDs. Recent trade/signal rows only; rates use all retained rows.
     out={mode:[[r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]] for r in rows if r[0]==mode][:100] for mode in ("GERCEK","SANAL")}
-    return dict(summaries=summaries,rows=out,comparison=comparison(rows,morning_info),ts=int(time.time()))
+    try:
+        external=external_followups(int(time.time()*1000))
+    except Exception as exc:
+        print("[EXTERNAL FOLLOWUP FEED]",type(exc).__name__,flush=True)
+        external={"available":False}
+    return dict(summaries=summaries,rows=out,comparison=comparison(rows,morning_info),external=external,ts=int(time.time()))
 def st():
     raw=read_sheet("ST_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
     rows=[];seen=set()
