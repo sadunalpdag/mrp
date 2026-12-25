@@ -544,7 +544,7 @@ function renderComparison(){
  root.replaceChildren();
  if(policy){
   const box=document.createElement('p');box.className='cmp-policy-note';
-  box.textContent='ALIM İZNİ = kodda izinli koşul (emir garantisi değil). Bull: yeni NEAR (0,80–1, tam tutar) veya FORMING (0–0,80 hariç, yarım tutar); Hammer: onaylı mum ve etiketteki BTC yönü. Morning Star: '+(policy.morningEnabled?'1 saat, BUY/BUY ve Yukarı; mevcut kural açık.':'Gerçek kapalı, sanal izleme.')+' Bear ve ST 20: yalnız sanal. ETH takipte; alım filtresi değil.';
+  box.textContent='ALIM İZNİ = kodda izinli koşul (emir garantisi değil). Bull: yeni NEAR (0,60–1, tam tutar) veya FORMING (0–0,80 hariç, yarım tutar); Hammer: onaylı mum ve etiketteki BTC yönü. Morning Star: '+(policy.morningEnabled?'1 saat, BUY/BUY ve Yukarı; mevcut kural açık.':'Gerçek kapalı, sanal izleme.')+' Bear ve ST 20: yalnız sanal. ETH takipte; alım filtresi değil.';
   root.append(box);
  }
  if(m){
@@ -553,12 +553,12 @@ function renderComparison(){
   root.append(note);
  }
  if(compareReal){
-  const text=document.createElement('p');text.className='cmp-notice';text.textContent='V2 adayları (Morning Star hariç, tüm TF/günler): '+k.eligible+' · Gerçek dolan: '+k.filled+' · Dolum kaydı yok: '+k.no_fill+'. Dolum olmayanın nedeni (ör. işlem limiti) mevcut kayıtta doğrulanamıyor.';root.append(text);
+  const text=document.createElement('p');text.className='cmp-notice';text.textContent='V2 saat/durum adayları (Morning Star hariç, tüm TF/günler): '+k.eligible+' · Gerçek dolan: '+k.filled+' · Dolum kaydı yok: '+k.no_fill+'. Dolum olmayanın nedeni (Position, işlem limiti vb.) bu kayıtla doğrulanamıyor.';root.append(text);
   const p=comparePatterns.filter(x=>!x[0].startsWith('bear'));
   cmpMatrix(root,'Gerçek dolan · gerçek TP',b.real,c.real,p,tf,day,h);
   const note=document.createElement('p');note.className='cmp-notice';note.textContent='Eski gerçek: '+b.counts.real+' doğrulanmış kapanış; '+b.counts.linked+' tanesi formasyon ve BTC bağlamıyla eşleşti. Diğer '+b.counts.unmapped+' işlem yalnız toplam Bull kıyasına dahil. Bear gerçek kapalı; Hammer eski gerçek referansı yok. Morning Star: '+(b.morning?.real||0)+' eski gerçek kapanış; '+(b.morning?.linked||0)+' BTC bağlamıyla eşleşti.';root.append(note);
   cmpMatrix(root,'Gerçek Bull · tüm eski kapanışlar',b.realAll,c.realAll,[['Bull (toplam)','Bull toplam']],tf,day,h,[]);
-  cmpMatrix(root,'Gerçek filtreye uyan tüm adaylar · sanal TP',b.paper,c.eligible,p,tf,day,h);
+  cmpMatrix(root,'Saat/durum filtresine uyan adaylar · sanal TP',b.paper,c.eligible,p,tf,day,h);
  }else{
   morningResearchTable(root,tf,day);
   cmpMatrix(root,selected?'Sanal · V2 seçilen / eski tümü':'Sanal · tüm formasyonlar',b.paper,selected?c.selected:c.paper,comparePatterns,tf,day,h);
