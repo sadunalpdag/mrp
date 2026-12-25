@@ -205,6 +205,64 @@ def bull_query_stats(rows):
         return result
     return {"total":len(rows),"h8":outcome_counts(16),"h24":outcome_counts(17)}
 
+# The learning worksheet stores original paper outcomes even across rule versions.
+# Its Position column is the LAST observation, not necessarily the initial position.
+LEGACY_BULL_HEADERS=["ID","Coin","Pattern","TF","First UTC","Last UTC","Status","Position","Lower","Upper","TP 1% target","Paper entry","TP 8h","TP 24h","Observations","24h closed bars","Video shadow setup","Video shadow 24h","BTC SuperTrend 15m (ilk sinyal)","BTC ST MA 15m (ilk sinyal)","BTC Ortak 15m","BTC SuperTrend 1h (ilk sinyal)","BTC SuperTrend 4h (ilk sinyal)","BTC SuperTrend 1D (ilk sinyal)","BTC ST · Uzaklık %","BTC ST · Uzaklık ATR","BTC ST · Yaklaşma 15dk (puan)","BTC ST · Son 3 mum","BTC ST · Dönüş eşiği USDT","BTC ST · Bölge","BTC ST · 30dk içinde dönüş","BTC ST · 1sa içinde dönüş","BTC ST MA · Uzaklık %","BTC ST MA · Uzaklık ATR","BTC ST MA · Yaklaşma 15dk (puan)","BTC ST MA · Son 3 mum","BTC ST MA · Dönüş eşiği USDT","BTC ST MA · Bölge","BTC ST MA · 30dk içinde dönüş","BTC ST MA · 1sa içinde dönüş","BTC 5sa getiri %","BTC başlangıç USDT","BTC 15 dk (TSİ)","BTC ST / ST MA","BTC sanal yön","Bull / 4","Bear / 4","BTC örüntü","BTC son kapanış","Yön kaynağı","ETH 15dk kapanış UTC","ETH ST","ETH STMA","ETH sanal yön","ST önce dönen (BTC/ETH)","STMA önce dönen (BTC/ETH)","İlk durum","V2 filtre","V2 sürüm"]
+
+def historical_bull_rows(extended, legacy):
+    def iso_ms(value):
+        t=datetime.fromisoformat(value.replace("Z","+00:00"))
+        if t.tzinfo is None: raise ValueError("missing timezone")
+        return int(t.timestamp()*1000)
+    def paper(v):
+        return {"TP_1_PERCENT":"TP","TP":"TP","NO_TP":"NO_TP","NO_ENTRY":"NO_ENTRY",
+                "NO_DATA":"NO_DATA","EXTERNAL":"EXTERNAL"}.get(v,"PENDING")
+    def base(ident,coin,kind,tf,t,selected,context,outcomes,entry,target):
+        part="Hafta sonu" if datetime.fromtimestamp(t/1000,TR).weekday()>=5 else "Hafta içi"
+        return ["SANAL",ident,coin,kind,tf,str(t),selected,part,*context,*outcomes,"","","",entry,target]
+    for row in legacy:
+        x=(row+[""]*59)[:59]
+        if x[2] not in BULL_PATTERNS or not x[0]:continue
+        try:t=iso_ms(x[4])
+        except (ValueError,TypeError,AttributeError):continue
+        pair=x[43].split("/")
+        # Use the recorded virtual context, not today's indicators.
+        st,ma=pair if len(pair)==2 else ("","")
+        yield base(x[0],x[1],x[2],x[3],t,"", [st,ma,x[44],x[51],x[52],x[53],x[54],x[55]],
+                   [paper(x[12]),paper(x[13])],x[11],x[10])
+    for row in extended:
+        x=(row+[""]*25)[:25]
+        if x[0]!="Pattern" or x[3] not in BULL_PATTERNS or not x[1]:continue
+        try:t=stamp(x[6])
+        except (ValueError,TypeError):continue
+        yield base(x[1],x[2],x[3],x[4],t,x[9],[x[10],x[11],"",x[12],x[13],"","",""],
+                   [paper(x[17]),paper(x[19])],x[7],x[8])
+
+def merge_bull_history(raw, extended, legacy):
+    merged={}
+    for source, records in (("v2",raw),("legacy",historical_bull_rows([],legacy)),
+                            ("extended",historical_bull_rows(extended,[]))):
+        for row in records:
+            r=(row+[""]*23)[:23]
+            mode,ident,coin,kind,tf=r[:5]
+            if (mode not in ("SANAL","GERCEK") or not ident or kind not in BULL_PATTERNS
+                    or tf not in BULL_FRAMES or not re.fullmatch(r"[^\W_]{1,30}USDT",coin)):
+                continue
+            try:stamp(r[5])
+            except (ValueError,TypeError):continue
+            key=(mode,ident.removeprefix("formation2:") if mode=="SANAL" else ident,coin,kind,tf)
+            if key not in merged:
+                merged[key]=r
+            elif mode=="SANAL":
+                primary=merged[key]
+                for i in (8,9,10,11,12,13,14,15,21,22):
+                    if not primary[i]:primary[i]=r[i]
+                # Never replace a recorded terminal outcome with a different result.
+                for i in (16,17):
+                    if source!="extended" and primary[i] in ("","PENDING") and r[i] in ("TP","NO_TP","NO_ENTRY"):
+                        primary[i]=r[i]
+    return list(merged.values())
+
 def bull_query(days, now=None):
     """Read-only historical cohorts, based on the currently displayed rule snapshot."""
     if type(days) is not int or not 1<=days<=30:
@@ -226,14 +284,32 @@ def bull_query(days, now=None):
             try:pos=float(x[15].replace(",","."))
             except (ValueError,TypeError,AttributeError):pos=None
             metadata[(x[1],x[2],x[3],x[4])]=(x[14].lower(),pos)
+    legacy_available=True
+    try:
+        legacy=read_sheet("BULL_PATTERNS_LEARNING","A1:BG",LEGACY_BULL_HEADERS)
+    except Exception as exc:
+        print("[BULL HISTORICAL FEED]",type(exc).__name__,flush=True)
+        legacy=[];legacy_available=False
+    raw=merge_bull_history(raw,extended,legacy)
+    # Only use last Position if the row has exactly one observation and its
+    # timestamp still equals the original signal time.
+    for row in legacy:
+        x=(row+[""]*59)[:59]
+        if x[2] not in BULL_PATTERNS or not x[0]:continue
+        key=(x[0],x[1],x[2],x[3])
+        status,pos=metadata.get(key,("",None))
+        if pos is None and x[4] and x[4]==x[5] and x[14]=="1":
+            try:pos=float(x[7].replace(",","."))
+            except (ValueError,TypeError,AttributeError):pos=None
+        metadata[key]=(status or x[56].lower(),pos)
     rules=[r for r in RULES["rules"] if r["pattern"] in BULL_PATTERNS]
     minimum=RULES.get("nearMinPosition",0.6)
     seen=set(); all_rows=[]; earliest={"GERCEK":None,"SANAL":None}
     for row in raw:
         r=(row+[""]*23)[:23]
         mode,ident,coin,kind,tf=r[:5]
-        if (mode not in earliest or not ident or (mode,ident) in seen or kind not in BULL_PATTERNS
-                or tf not in BULL_FRAMES or not re.fullmatch("[A-Z0-9]{1,30}USDT",coin)):
+        if (mode not in earliest or not ident or (mode,ident,coin,kind,tf) in seen or kind not in BULL_PATTERNS
+                or tf not in BULL_FRAMES or not re.fullmatch(r"[^\W_]{1,30}USDT",coin)):
             continue
         try:t=stamp(r[5])
         except ValueError:continue
@@ -242,9 +318,13 @@ def bull_query(days, now=None):
             try:fill=stamp(r[19])
             except ValueError:continue
             if fill>now:continue
-        seen.add((mode,ident))
+        seen.add((mode,ident,coin,kind,tf))
         earliest[mode]=min(earliest[mode] or t,t)
         if t<start:continue
+        if mode=="SANAL":
+            # The original 8h/24h metric is a completed-window cohort.
+            for idx,hours in ((16,8),(17,24)):
+                if now<t+hours*3600000:r[idx]="PENDING"
         if mode=="GERCEK" and r[18] in ("EXTERNAL","PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS"):
             r[16:18]=["EXTERNAL","EXTERNAL"]
         state=r[8]+"/"+r[9]
@@ -283,7 +363,7 @@ def bull_query(days, now=None):
                            "matched":bull_query_stats([x[0] for x in selected if x[1]=="matched"]),
                            "unknown":sum(x[1]=="unknown" for x in selected)})
         result[mode]={"totals":totals,"rules":groups,"earliest":earliest[mode]}
-    return {"days":days,"start":start,"end":now,"sourceWindowDays":21,
+    return {"days":days,"start":start,"end":now,"sourceWindowDays":30,"historicalSourceAvailable":legacy_available,
             "metadataAvailable":meta_available,"ruleSource":RULES.get("source"),"modes":result}
 
 def st():
