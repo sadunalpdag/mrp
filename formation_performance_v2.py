@@ -3,7 +3,7 @@ import json, os, sqlite3, time, threading, math
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from formation_filters_v2 import VERSION,TARGETS,HAMMER_DAILY_TP,group,TR
-import stma_paper_v2
+import st_paper_v2
 TITLE="FORMASYON_V2"
 HEADERS=["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA",
          "BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First",
@@ -104,13 +104,14 @@ def publish(book,title,values):
     sheet.update(range_name="A1",values=values)
 
 def run(root,executor,credentials,log):
+    threading.Thread(target=st_paper_v2.collect,args=(root,log),daemon=True,name="st20-paper").start()
     while True:
         try:
             client,sid=credentials()
             if client:
                 book=client.open_by_key(sid)
                 publish(book,TITLE,rows(root,executor.path,int(time.time()*1000)))
-                publish(book,stma_paper_v2.TITLE,stma_paper_v2.rows(root))
+                publish(book,st_paper_v2.TITLE,st_paper_v2.rows(root))
                 log("[FORMATION V2] performance sheets published")
         except Exception as exc:
             log("[FORMATION V2] reporting retry "+type(exc).__name__)
