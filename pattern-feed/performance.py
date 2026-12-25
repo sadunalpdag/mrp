@@ -147,8 +147,10 @@ def external_followups(now):
     return dict(available=True,total=len(result),h8=summary(result,8),h24=summary(result,9),
                 rows=[r[1:] for r in result[:100]])
 
+FORMATION_HEADERS=["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"]
+
 def formation():
-    source=read_sheet("FORMASYON_V2","A1:W",["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"])
+    source=read_sheet("FORMASYON_V2","A1:W",FORMATION_HEADERS)
     rows=[];seen=set()
     for row in source:
         r=(row+[""]*23)[:23]
@@ -193,6 +195,97 @@ def formation():
         print("[EXTERNAL FOLLOWUP FEED]",type(exc).__name__,flush=True)
         external={"available":False}
     return dict(summaries=summaries,rows=out,comparison=comparison(rows,morning_info),external=external,ts=int(time.time()))
+BULL_PATTERNS=("bull-flag","bull-pennant")
+BULL_FRAMES=("15m","1h","4h","1d")
+
+def bull_query_stats(rows):
+    def outcome_counts(index):
+        result=summary(rows,index)
+        result["other"]=len(rows)-result["n"]-result["external"]-result["pending"]
+        return result
+    return {"total":len(rows),"h8":outcome_counts(16),"h24":outcome_counts(17)}
+
+def bull_query(days, now=None):
+    """Read-only historical cohorts, based on the currently displayed rule snapshot."""
+    if type(days) is not int or not 1<=days<=30:
+        raise ValueError("days must be 1..30")
+    now=int(time.time()*1000) if now is None else now
+    start=now-days*86400000
+    raw=read_sheet("FORMASYON_V2","A1:W",FORMATION_HEADERS)
+    # V2 records preserve historical selection; the extended sheet supplies the
+    # initial status/position needed to replay the new thresholds by signal ID.
+    meta_available=True
+    try:
+        extended=read_sheet("SANAL_UZUN_TAKIP","A1:Y",LONG_HEADERS)
+    except Exception:
+        extended=[];meta_available=False
+    metadata={}
+    for row in extended:
+        x=(row+[""]*25)[:25]
+        if x[0]=="Pattern" and x[3] in BULL_PATTERNS and x[1]:
+            try:pos=float(x[15].replace(",","."))
+            except (ValueError,TypeError,AttributeError):pos=None
+            metadata[(x[1],x[2],x[3],x[4])]=(x[14].lower(),pos)
+    rules=[r for r in RULES["rules"] if r["pattern"] in BULL_PATTERNS]
+    minimum=RULES.get("nearMinPosition",0.6)
+    seen=set(); all_rows=[]; earliest={"GERCEK":None,"SANAL":None}
+    for row in raw:
+        r=(row+[""]*23)[:23]
+        mode,ident,coin,kind,tf=r[:5]
+        if (mode not in earliest or not ident or (mode,ident) in seen or kind not in BULL_PATTERNS
+                or tf not in BULL_FRAMES or not re.fullmatch("[A-Z0-9]{1,30}USDT",coin)):
+            continue
+        try:t=stamp(r[5])
+        except ValueError:continue
+        if t>now:continue
+        if mode=="GERCEK":
+            try:fill=stamp(r[19])
+            except ValueError:continue
+            if fill>now:continue
+        seen.add((mode,ident))
+        earliest[mode]=min(earliest[mode] or t,t)
+        if t<start:continue
+        if mode=="GERCEK" and r[18] in ("EXTERNAL","PROFIT_ONE_SHOT_LIVE_FLAT","LIVE_POSITION_ZERO_NO_OPEN_ORDERS"):
+            r[16:18]=["EXTERNAL","EXTERNAL"]
+        state=r[8]+"/"+r[9]
+        slot=datetime.fromtimestamp(t/1000,TR).hour//4
+        matches=[q for q in rules if q["pattern"]==kind and q["state"]==state and q["slot"]==slot
+                 and q["tf"] in ("all",tf) and q["direction"] in ("any",r[10])]
+        status,pos=metadata.get((ident.removeprefix("formation2:"),coin,kind,tf),("",None))
+        known=bool(status and pos is not None and 0<=pos<=1)
+        if state not in ("BUY/BUY","BUY/SELL","SELL/BUY","SELL/SELL"):
+            classification="unknown"
+        elif not matches:
+            classification="excluded"
+        elif not known:
+            classification="unknown"
+        elif (status=="near" and minimum<=pos<=1) or (status=="forming" and 0<=pos<0.8):
+            classification="matched"
+        else:
+            classification="excluded"
+        all_rows.append((r,classification,state,slot))
+    result={}
+    for mode in ("GERCEK","SANAL"):
+        source=[x for x in all_rows if x[0][0]==mode]
+        totals=[]
+        for pattern in (*BULL_PATTERNS,"all"):
+            rows=[x for x in source if pattern=="all" or x[0][3]==pattern]
+            totals.append({"pattern":pattern,"all":bull_query_stats([x[0] for x in rows]),
+                          "matched":bull_query_stats([x[0] for x in rows if x[1]=="matched"]),
+                          "unknown":sum(x[1]=="unknown" for x in rows),
+                          "excluded":sum(x[1]=="excluded" for x in rows)})
+        groups=[]
+        for rule in rules:
+            selected=[x for x in source if x[0][3]==rule["pattern"] and x[2]==rule["state"] and x[3]==rule["slot"]
+                      and rule["tf"] in ("all",x[0][4]) and rule["direction"] in ("any",x[0][10])]
+            groups.append({"pattern":rule["pattern"],"state":rule["state"],"slot":rule["slot"],
+                           "all":bull_query_stats([x[0] for x in selected]),
+                           "matched":bull_query_stats([x[0] for x in selected if x[1]=="matched"]),
+                           "unknown":sum(x[1]=="unknown" for x in selected)})
+        result[mode]={"totals":totals,"rules":groups,"earliest":earliest[mode]}
+    return {"days":days,"start":start,"end":now,"sourceWindowDays":21,
+            "metadataAvailable":meta_available,"ruleSource":RULES.get("source"),"modes":result}
+
 def st():
     raw=read_sheet("ST_20_SANAL","A1:M",["ID","Coin","TF","Signal UTC ms","Direction","Entry Bybit","TP 1%","BTC ST","BTC STMA","ETH ST","ETH STMA","TP 8h","TP 24h"])
     rows=[];seen=set()

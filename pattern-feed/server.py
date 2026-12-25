@@ -1,6 +1,6 @@
 import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import supertrend, waves, performance, ai_predict
 import importlib.util
@@ -153,6 +153,7 @@ predict_cache=None
 predict_until=0
 performance_lock=threading.Lock()
 performance_cache={}
+bull_query_lock=threading.Lock()
 
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -171,6 +172,20 @@ class API(BaseHTTPRequestHandler):
                         print('AI_PREDICT_PANEL',type(exc).__name__,flush=True)
                         predict_until=now+20
                 data=predict_cache
+        elif urlsplit(self.path).path=='/bull-query':
+            params=parse_qs(urlsplit(self.path).query)
+            try:
+                days=int(params.get('days',['7'])[0])
+                if not 1<=days<=30:raise ValueError()
+            except (ValueError,TypeError):
+                return self.send_error(400,'days must be 1..30')
+            # Bound query concurrency independently of the regular report; no IDs returned.
+            with bull_query_lock:
+                try:
+                    data=json.dumps(performance.bull_query(days),ensure_ascii=False,allow_nan=False).encode()
+                except Exception as exc:
+                    print('BULL_QUERY',type(exc).__name__,flush=True)
+                    data=None
         elif self.path in ('/formation-v2','/st-paper','/paper-72h','/bull-bounce','/elliott-ai'):
             with performance_lock:
                 now=time.time()
