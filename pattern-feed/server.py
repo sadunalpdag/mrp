@@ -2,7 +2,7 @@ import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
 from urllib.parse import urlencode, urlsplit, parse_qs
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import supertrend, waves, performance, ai_predict
+import supertrend, waves, performance, ai_predict, elliott_stocks
 import importlib.util
 
 scanners = {'/supertrend': supertrend}
@@ -210,6 +210,7 @@ class API(BaseHTTPRequestHandler):
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
+        elif self.path=='/elliott-stocks': data=elliott_stocks.data()
         elif self.path=='/ai-predict':
             with predict_lock:
                 now=time.time()
@@ -300,6 +301,7 @@ class API(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     threading.Thread(target=waves.run,daemon=True).start()
+    threading.Thread(target=elliott_stocks.run,daemon=True,name='elliott-stocks-paper').start()
     for scan in scanners.values():
         threading.Thread(target=scan.run,daemon=True,name='supertrend-'+scan.FRAME).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),API).serve_forever()
