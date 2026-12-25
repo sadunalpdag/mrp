@@ -38,8 +38,13 @@ class Tests(unittest.TestCase):
         r=p.candidate("c"*32,"WAXPUSDT",kind,"15m","forming",.79,t,b)
         self.assertEqual(p.fraction(r,t,b),Decimal(".5"))
         self.assertIsNone(p.fraction({**r,"initial_position":.8},t,b))
+    # BUY/BUY at 08:00 now allows both patterns; unrelated 12:00 stays blocked.
     r=p.candidate("c"*32,"WAXPUSDT","bull-pennant","15m","near",.6,self.t,self.b)
-    self.assertIsNone(p.fraction(r,self.t,self.b)) # Hour rule unchanged.
+    self.assertEqual(p.fraction(r,self.t,self.b),Decimal("1"))
+    t=datetime(2026,12,25,12,5,tzinfo=p.TR).timestamp()
+    b={**self.b,"close_ms":int(t//900)*900000}
+    r=p.candidate("c"*32,"WAXPUSDT","bull-pennant","15m","near",.6,t,b)
+    self.assertIsNone(p.fraction(r,t,b))
  def test_near_060_offer_does_not_bypass_other_gates(self):
     callback=Mock(return_value=True)
     r=p.candidate("c"*32,"WAXPUSDT","bull-flag","15m","near",.6,self.t,self.b)
@@ -58,6 +63,19 @@ class Tests(unittest.TestCase):
     h=p.candidate("b"*24,"BTCUSDT","Hammer","4h","confirmed",None,self.t,self.b,anchor=self.t-60)
     self.assertEqual(p.fraction(h,self.t,self.b),Decimal(1))
     self.assertIsNone(p.fraction({**h,"anchor_at":self.t-20000},self.t,self.b))
+ def test_bull_85_scope(self):
+    self.assertEqual(p.TARGETS,{"Bull":85,"Bear":95,"Hammer":96})
+    self.assertEqual(len(p.BULL),22)
+    t=datetime(2026,12,25,16,5,tzinfo=p.TR).timestamp()
+    b={**self.b,"close_ms":int(t//900)*900000}
+    # Weak former BUY/BUY flag window excluded after recalibration; pennant remains.
+    self.assertFalse(p.match("bull-flag","15m","near",t,b))
+    self.assertTrue(p.match("bull-pennant","15m","near",t,b))
+    t=datetime(2026,12,25,20,5,tzinfo=p.TR).timestamp()
+    b={**self.b,"close_ms":int(t//900)*900000}
+    r=p.candidate("a"*32,"BTCUSDT","bull-flag","15m","near",.6,t,b)
+    self.assertEqual(p.fraction(r,t,b),Decimal("1"))
+    self.assertIsNone(p.fraction(r,t+121,b))
  def test_outcomes(self):
     o=dict(phase="DONE",filled_qty="1",entry_filled_at=1000,tp_filled_at=1000+9*3600)
     self.assertEqual(actual_outcome(o,0)[:2],("NO_TP","TP"))

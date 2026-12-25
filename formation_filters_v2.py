@@ -5,17 +5,36 @@ import math
 
 VERSION = "FORMATION_FILTERS_V2"
 TR = timezone(timedelta(hours=3))
-TARGETS = {"Bull": 95, "Bear": 95, "Hammer": 96}
+TARGETS = {"Bull": 85, "Bear": 95, "Hammer": 96}
 HAMMER_DAILY_TP = 6
 NEAR_MIN_POSITION = 0.60
+# Bull 85: pooled historical 8h +1% TP, not a per-cell or future guarantee.
+# Frozen baseline + 73 non-overlapping, completed outcomes through 2026-12-25 22:30 TSİ.
+# Rank by hit rate (new groups >=5 samples); keep adding while pooled rate >=85%.
+# 228/268 (85.07%); previous policy on same observations 119/139 (85.61%).
 BULL = {
- ("BUY/BUY",8,"bull-flag"), ("BUY/BUY",16,"bull-flag"),
- ("SELL/BUY",8,"bull-pennant"), ("BUY/BUY",16,"bull-pennant"),
- ("SELL/SELL",4,"bull-flag"), ("SELL/BUY",12,"bull-pennant"),
- ("SELL/SELL",16,"bull-pennant"), ("SELL/SELL",0,"bull-pennant"),
- ("SELL/SELL",20,"bull-pennant"), ("BUY/SELL",16,"bull-flag"),
- ("BUY/SELL",4,"bull-flag"), ("SELL/SELL",4,"bull-pennant"),
- ("SELL/BUY",12,"bull-flag"), ("BUY/BUY",20,"bull-pennant"),
+ ("BUY/BUY",8,"bull-flag"),
+ ("BUY/BUY",8,"bull-pennant"),
+ ("BUY/BUY",16,"bull-pennant"),
+ ("BUY/BUY",20,"bull-flag"),
+ ("BUY/BUY",20,"bull-pennant"),
+ ("BUY/SELL",4,"bull-flag"),
+ ("BUY/SELL",16,"bull-flag"),
+ ("SELL/BUY",0,"bull-pennant"),
+ ("SELL/BUY",4,"bull-pennant"),
+ ("SELL/BUY",8,"bull-flag"),
+ ("SELL/BUY",8,"bull-pennant"),
+ ("SELL/BUY",12,"bull-flag"),
+ ("SELL/BUY",12,"bull-pennant"),
+ ("SELL/BUY",20,"bull-pennant"),
+ ("SELL/SELL",0,"bull-pennant"),
+ ("SELL/SELL",4,"bull-flag"),
+ ("SELL/SELL",4,"bull-pennant"),
+ ("SELL/SELL",12,"bull-flag"),
+ ("SELL/SELL",16,"bull-flag"),
+ ("SELL/SELL",16,"bull-pennant"),
+ ("SELL/SELL",20,"bull-flag"),
+ ("SELL/SELL",20,"bull-pennant"),
 }
 BEAR = {
  ("BUY/BUY",20,"bear-flag","near"), ("BUY/BUY",8,"bear-pennant","near"),
