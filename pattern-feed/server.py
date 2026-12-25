@@ -2,7 +2,7 @@ import csv, io, json, os, time, threading, re
 from urllib.request import urlopen
 from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-import supertrend, waves, performance
+import supertrend, waves, performance, ai_predict
 import importlib.util
 
 scanners = {'/supertrend': supertrend}
@@ -148,15 +148,29 @@ def read_elliott_ai():
     if len(records)!=24 or len({(d['pair'],d['tf'],d['model']) for d in records})!=24:
         raise ValueError("incomplete report")
     return {"rows":records,"updated":max(d["updated"] for d in records)}
+predict_lock=threading.Lock()
+predict_cache=None
+predict_until=0
 performance_lock=threading.Lock()
 performance_cache={}
 
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
-        global closed_cache,closed_until
+        global closed_cache,closed_until,predict_cache,predict_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
+        elif self.path=='/ai-predict':
+            with predict_lock:
+                now=time.time()
+                if now>=predict_until:
+                    try:
+                        predict_cache=json.dumps(ai_predict.read(),ensure_ascii=False,allow_nan=False).encode()
+                        predict_until=now+90
+                    except Exception as exc:
+                        print('AI_PREDICT_PANEL',type(exc).__name__,flush=True)
+                        predict_until=now+20
+                data=predict_cache
         elif self.path in ('/formation-v2','/st-paper','/paper-72h','/bull-bounce','/elliott-ai'):
             with performance_lock:
                 now=time.time()
@@ -225,4 +239,5 @@ if __name__=='__main__':
     for scan in scanners.values():
         threading.Thread(target=scan.run,daemon=True,name='supertrend-'+scan.FRAME).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),API).serve_forever()
+
 
