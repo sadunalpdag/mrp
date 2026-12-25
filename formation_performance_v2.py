@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from formation_filters_v2 import VERSION,TARGETS,HAMMER_DAILY_TP,group,TR
 import st_paper_v2
+import external_formation_followup
 TITLE="FORMASYON_V2"
 HEADERS=["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA",
          "BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First",
@@ -30,17 +31,15 @@ def base(mode,id,symbol,kind,tf,t,selected,btc,eth):
 def actual_outcome(order,now):
     entry=timestamp(order.get("entry_filled_at"))
     tp=timestamp(order.get("tp_filled_at"))
-    if not entry or not order.get("filled_qty"): return None
+    if not entry or not external_formation_followup.positive(order.get("filled_qty")): return None
     phase=order.get("phase")
     if phase=="DONE" and tp and tp>=entry:
         result=lambda h:"TP" if tp-entry<=h*3600000 else "NO_TP"
         return result(8),result(24),"TP_FILLED",entry,tp
     if phase=="CLOSED_EXTERNALLY":
-        # Not a verified 1% TP: never infer profitability from flatness.
-        closed=timestamp(order.get("flat_confirmed_at"))
-        def ext(h):
-            return "NO_TP" if closed and closed>=entry+h*3600000 else "EXTERNAL"
-        return ext(8),ext(24),"EXTERNAL",entry,""
+        # External closures are neither verified TP nor a strategy miss.
+        # Counterfactual market outcomes are published in a separate sheet.
+        return "EXTERNAL","EXTERNAL","EXTERNAL",entry,""
     if phase not in ("PROTECTED","TP_UNKNOWN","DONE"): return None
     def pending(h):
         return "NO_TP" if phase=="PROTECTED" and now>=entry+h*3600000 else "PENDING"
@@ -112,6 +111,7 @@ def run(root,executor,credentials,log):
                 book=client.open_by_key(sid)
                 publish(book,TITLE,rows(root,executor.path,int(time.time()*1000)))
                 publish(book,st_paper_v2.TITLE,st_paper_v2.rows(root))
+                publish(book,external_formation_followup.TITLE,external_formation_followup.rows(root,executor.path,int(time.time()*1000)))
                 log("[FORMATION V2] performance sheets published")
         except Exception as exc:
             log("[FORMATION V2] reporting retry "+type(exc).__name__)
