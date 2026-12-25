@@ -216,7 +216,7 @@ def bull_query(days, now=None):
     # initial status/position needed to replay the new thresholds by signal ID.
     meta_available=True
     try:
-        extended=read_sheet("SANAL_UZUN_TAKIP","A1:Y",LONG_HEADERS)
+        extended=read_sheet("SANAL_UZUN_TAKIP","A1:Y",LEGACY_LONG_HEADERS)
     except Exception:
         extended=[];meta_available=False
     metadata={}
@@ -304,10 +304,13 @@ def st():
     return dict(summaries=out,rows=[r[1:] for r in rows[:100]],ts=int(time.time()))
 
 
-LONG_HOURS=(8,24,48,72)
+LONG_HOURS=(8,24,48,72,36)  # Preserve legacy detail indices; UI presents 36h after 24h.
 LONG_HEADERS=["Source","ID","Coin","Pattern","TF","Direction","Entry UTC ms","Entry","Target",
               "V2 selection","BTC ST","BTC STMA","ETH ST","ETH STMA","Initial status","Position","First TP UTC ms"]+[
                   name for h in LONG_HOURS for name in (f"TP {h}h",f"MAE {h}h %")]
+
+LEGACY_LONG_HEADERS=LONG_HEADERS[:-2]
+LONG_INDICES=tuple(range(17,len(LONG_HEADERS),2))
 
 def signed_number(value):
     try:
@@ -325,11 +328,15 @@ def long_summary(rows,i):
     return result
 
 def extended_paper():
-    source=read_sheet("SANAL_UZUN_TAKIP","A1:Y",LONG_HEADERS)
+    try:
+        source=read_sheet("SANAL_UZUN_TAKIP","A1:AA",LONG_HEADERS)
+    except Exception:
+        # Old worker/schema remains valid until the paper-only update is deployed.
+        source=[(r+[""]*25)[:25]+["PENDING",""] for r in read_sheet("SANAL_UZUN_TAKIP","A1:Y",LEGACY_LONG_HEADERS)]
     now=int(time.time()*1000)
     rows=[];seen=set()
     for row in source:
-        r=(row+[""]*25)[:25]
+        r=(row+[""]*len(LONG_HEADERS))[:len(LONG_HEADERS)]
         key=(r[0],r[1])
         if r[0] not in ("Pattern","Candle","ST20") or not r[1] or key in seen or not re.fullmatch(r"[^\W_]{1,30}USDT",r[2]) or r[4] not in ("15m","1h","4h","1d") or r[5] not in ("BUY","SELL"):continue
         try:t=stamp(r[6])
@@ -338,7 +345,7 @@ def extended_paper():
         r[6]=t
         try:r[16]=stamp(r[16])
         except ValueError:r[16]=None
-        for i in (17,19,21,23):
+        for i in LONG_INDICES:
             if r[i] not in ("TP","NO_TP","PENDING","NO_DATA"):r[i]="NO_DATA"
             r[i+1]=signed_number(r[i+1])
         seen.add(key);rows.append(r)
@@ -348,7 +355,7 @@ def extended_paper():
         for tf in ("all",r[4]):
             groups.setdefault((r[0],r[3],tf,r[5]),[]).append(r)
     summaries=[dict(source=source,pattern=pattern,tf=tf,direction=side,total=len(sub),
-                    horizons={str(h):long_summary(sub,i) for h,i in zip(LONG_HOURS,(17,19,21,23))})
+                    horizons={str(h):long_summary(sub,i) for h,i in zip(LONG_HOURS,LONG_INDICES)})
                for (source,pattern,tf,side),sub in sorted(groups.items())]
     # Do not expose internal IDs; keep a recent sample for every strategy/TF.
     details=[]
@@ -356,7 +363,7 @@ def extended_paper():
         for tf in ("15m","1h","4h","1d"):
             details.extend([r[:1]+r[2:] for r in rows if r[0]==source and r[4]==tf][:100])
     details.sort(key=lambda r:r[5],reverse=True)
-    return dict(summaries=summaries,rows=details,total=len(rows),ts=int(time.time()))
+    return dict(summaries=summaries,rows=details,total=len(rows),hours=list(LONG_HOURS),ts=int(time.time()))
 
 BOUNCE_CONTEXT=[f"{coin}_{tf}_{kind}" for coin in ("BTC","ETH") for tf in ("15m","1h") for kind in ("ST","STMA")]
 BOUNCE_KEYS=["id","symbol","signal_ms","detected_ms","legacy_status","gain_pct","rvol",
