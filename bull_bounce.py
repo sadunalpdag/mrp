@@ -251,6 +251,11 @@ class Observer:
         self.daily_retry={}
         self.last_checked={}
         self.dirty=True
+        self.followup=None
+        try:
+            from bull_bounce_followup import Followup
+            self.followup=Followup(directory,log)
+        except Exception as exc:log("[BULL BOUNCE FOLLOWUP INIT ERR] "+type(exc).__name__)
 
     def save(self):
         tmp=self.file.with_suffix(".tmp")
@@ -406,6 +411,9 @@ class Observer:
             self.save();self.dirty=True
             self.log("[BULL BOUNCE PAPER] %s PENDING gain=%.2f rvol=%.2f"%(sym,gain,rvol))
         self.publish(now)
+        try:
+            if self.followup is not None:self.followup.tick(self,now)
+        except Exception as exc:self.log("[BULL BOUNCE FOLLOWUP ERR] "+type(exc).__name__)
         if now>=self.next_log:
             self.next_log=now+900
             self.log("[BULL BOUNCE] candidates=%d active=%d records=%d | PAPER_ONLY"%
