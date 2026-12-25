@@ -638,6 +638,11 @@ function renderComparison(){
   const box=document.createElement('p');box.className='cmp-policy-note';
   box.textContent='ALIM İZNİ = kodda izinli koşul (emir garantisi değil). Bull: yeni NEAR (0,60–1, tam tutar) veya FORMING (0–0,80 hariç, yarım tutar); Hammer: onaylı mum ve etiketteki BTC yönü. Morning Star: '+(policy.morningEnabled?'1 saat, BUY/BUY ve Yukarı; mevcut kural açık.':'Gerçek kapalı, sanal izleme.')+' Bear ve ST 20: yalnız sanal. ETH takipte; alım filtresi değil.';
   root.append(box);
+  if(policy.bullCalibration){
+   const q=policy.bullCalibration;const note=document.createElement('p');note.className='cmp-notice';
+   note.textContent='Bull Flag / Bull Pennant: genel hedef %'+q.target+' · geçmiş '+q.horizonHours+' saatlik +%1 TP: '+q.hit+'/'+q.n+' (%'+q.rate.toFixed(2)+'). Her kombinasyonun veya gelecekteki işlemlerin başarı garantisi değildir. Eski kayıtların seçim etiketi değiştirilmedi.';
+   root.append(note);
+  }
  }
  if(m){
   const note=document.createElement('p');note.className='cmp-notice';

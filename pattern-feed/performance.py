@@ -5,7 +5,7 @@ from urllib.request import urlopen
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 TR=timezone(timedelta(hours=3))
-TARGET={"Bull":95,"Bear":95,"Hammer":96}
+TARGET={"Bull":85,"Bear":95,"Hammer":96}
 def read_sheet(name,span,expected):
     url="https://docs.google.com/spreadsheets/d/"+os.environ["SOURCE_ID"]+"/gviz/tq?"+urlencode(dict(tqx="out:csv",sheet=name,range=span,headers=1))
     with urlopen(url,timeout=20) as r: raw=r.read(8_000_001)
