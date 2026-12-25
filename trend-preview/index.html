@@ -659,10 +659,31 @@ function researchStats(method){
  }
  return output
 }
-function researchContent(m,k){
+function fibBroken(m,price){
+ return Number.isFinite(price)&&Number.isFinite(m.start)&&(m.direction===1?price<=m.start:m.direction===-1?price>=m.start:false);
+}
+function elliottFib(v,tf,end){
+ const a=v?.active;
+ if(!a||a.result!=='open'||Date.now()/1000>end+steps[tf]+120||v.asof!==Math.min(end,Math.floor(v.study_end/steps[tf])*steps[tf]+v.horizon*steps[tf]))return '<div class="researchMeta">Elliott Fibonacci: aktif sabit tahmin yok.</div>';
+ const p=a.points||[];
+ let h='<div class="researchSignal"><b>Elliott Fibonacci · '+a.wave+' dalga adayı</b>'+line('Tahmin yönü',sideLabel(a.side));
+ if(a.wave==='3'&&p.length===3){
+   h+=line('Dalga 1 başlangıç / bitiş',fmt(p[0].price)+' / '+fmt(p[1].price))+line('Dalga 2 bitişi · uzatma tabanı',fmt(p[2].price));
+   if(a.ratios?.w2!=null)h+=line('Dalga 2 geri çekilmesi','%'+(100*a.ratios.w2).toLocaleString('tr-TR',{maximumFractionDigits:1}));
+   h+=line('%161,8 uzatma',fmt(a.target))+line('%261,8 uzatma',fmt(a.side===1?a.band[1]:a.band[0]));
+ }else{
+   h+=line('Hedef bölgesi',fmt(a.band[0])+' – '+fmt(a.band[1]))+line('Test hedefi',fmt(a.target));
+ }
+ h+=line('Tahmin geçersizlik seviyesi',fmt(a.stop))+'<div class="researchMeta">Sabit Elliott sayımından; yeni kısa swing seviyeleriyle değişmez.</div></div>';
+ return h;
+}
+function researchContent(m,k,d,tf){
  if(k==='fib'){
-  if(!m.levels)return '<p>Onaylı dalga bulunamadı.</p>'
-  let h=line('Son onaylı dalga',sideLabel(m.direction))+line('Başlangıç / bitiş',fmt(m.start)+' / '+fmt(m.end))
+  const wave=elliottFib(d.v2,tf,d.end);
+  if(!m.levels)return wave+'<p>Bağımsız Fibonacci: onaylı swing bulunamadı.</p>';
+  const broken=fibBroken(m,d.price);
+  let h=wave+'<div class="researchMeta">Bağımsız kısa swing · Elliott sayımından ayrı</div>'+line('Son onaylı yerel hareket',sideLabel(m.direction))+line('Başlangıç / bitiş',fmt(m.start)+' / '+fmt(m.end));
+  if(broken)return h+'<p>Bu kısa swing geçersiz: fiyat başlangıç seviyesini aştı. Eski geri çekilme ve uzatma seviyeleri aktif hedef değil. Yeni onaylı swing bekleniyor.</p>';
   const labels=['%38,2','%50','%61,8','%78,6']
   h+='<div class="researchFib">'+m.levels.map((v,i)=>line(labels[i],fmt(v))).join('')+'</div>'
   h+=line('127,2% uzatma',fmt(m.extensions[0]))+line('161,8% uzatma',fmt(m.extensions[1]))
@@ -701,8 +722,8 @@ function researchRender(el,d,tf){
  h+='<div class="researchMeta">4 yöntem · Sinyal uyumu, olasılık tahmini değildir.</div>'
  for(const k of keys){
   const m=x[k],s=stale?0:m.side
-  let short=k==='fib'&&m.levels?'%61,8 · '+fmt(m.levels[2]):k==='rsi'?'RSI '+fmt(m.value):k==='volume'&&m.poc!=null?'POC '+fmt(m.poc):eventLabels[m.note]||'—'
-  h+='<details class="researchCard" data-key="'+k+'" '+(opened.includes(k)?'open':'')+'><summary><span><strong>'+methodLabels[k]+'</strong><small>'+short+'</small></span><span class="'+sideClass(s)+'">'+sideLabel(s)+'</span></summary><div class="researchInner">'+researchContent(m,k)+researchStats(m)+'</div></details>'
+  let short=k==='fib'&&m.levels?(fibBroken(m,d.price)?'Eski swing geçersiz':'Yerel %61,8 · '+fmt(m.levels[2])):k==='rsi'?'RSI '+fmt(m.value):k==='volume'&&m.poc!=null?'POC '+fmt(m.poc):eventLabels[m.note]||'—'
+  h+='<details class="researchCard" data-key="'+k+'" '+(opened.includes(k)?'open':'')+'><summary><span><strong>'+methodLabels[k]+'</strong><small>'+short+'</small></span><span class="'+sideClass(s)+'">'+sideLabel(s)+'</span></summary><div class="researchInner">'+researchContent(m,k,d,tf)+researchStats(m)+'</div></details>'
  }
  h+='<p class="researchMeta">Geçmiş test: son 96 kapanış. Sinyal oluştuğu anda sabitlenen 1 ATR hedef / 1 ATR geçersizlik, 12 mum. Aynı mumda iki seviyeye de değerse belirsiz. Açık ve belirsiz sonuçlar orana girmez. Sinyaller örtüşebilir.</p>'
  el.innerHTML=h

@@ -238,7 +238,7 @@ def extended_paper():
     for row in source:
         r=(row+[""]*25)[:25]
         key=(r[0],r[1])
-        if r[0] not in ("Pattern","Candle","ST20") or not r[1] or key in seen or not re.fullmatch("[A-Z0-9]{1,30}USDT",r[2]) or r[4] not in ("15m","1h","4h","1d") or r[5] not in ("BUY","SELL"):continue
+        if r[0] not in ("Pattern","Candle","ST20") or not r[1] or key in seen or not re.fullmatch(r"[^\W_]{1,30}USDT",r[2]) or r[4] not in ("15m","1h","4h","1d") or r[5] not in ("BUY","SELL"):continue
         try:t=stamp(r[6])
         except ValueError:continue
         if not now-21*86400000<=t<=now:continue
