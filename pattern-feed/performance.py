@@ -110,8 +110,20 @@ def comparison(rows,morning=None):
                     # Counterfactual outcomes remain separate from real trade outcomes.
                     if not filled:
                         eligible.append([r[2],r[3],r[4],r[5],*r[6:19],r[21],r[22]])
+    # These are strictly research cohorts; no order routing or trade-policy change.
+    research=[]
+    start=iso_ms(RULES.get("researchStart",""))
+    for rule in RULES.get("morningResearch",[]):
+        sub=[r for r in rows if start and r[0]=="SANAL" and r[3]=="Morning Star" and r[5]>=start
+             and r[4]==rule["tf"] and r[8]+"/"+r[9]==rule["state"] and r[10]==rule["direction"]
+             and datetime.fromtimestamp(r[5]/1000,TR).hour//4==rule["slot"]]
+        current={}
+        for key,part_filter in (("all",None),("weekday","Hafta içi"),("weekend","Hafta sonu")):
+            selected=[r for r in sub if part_filter is None or r[7]==part_filter]
+            current[key]=summary(selected,16)
+        research.append({**rule,"current":current})
     return {"baseline":BASELINE,"current":{m:[list(k)+v for k,v in vals.items()] for m,vals in modes.items()},
-            "counters":counters,"unfilled":eligible[:100],"rules":RULES,"morning":morning or {"available":False}}
+            "counters":counters,"unfilled":eligible[:100],"rules":RULES,"morning":morning or {"available":False},"morningResearch":research}
 
 def formation():
     source=read_sheet("FORMASYON_V2","A1:W",["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA","BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First","8h TP outcome","24h TP outcome","Actual close","Actual fill UTC ms","Actual TP fill UTC ms","Entry","Target"])

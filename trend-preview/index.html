@@ -513,6 +513,25 @@ function cmpMatrix(root,title,before,now,patterns,tf,day,horizon,states=compareS
  }
  sc.append(table);root.append(sc);
 }
+function morningResearchTable(root,tf,day){
+ const trials=compareData?.morningResearch||[];
+ if(!trials.length)return;
+ const h=document.createElement('h3');h.textContent='Morning Star · yeni sanal testler';root.append(h);
+ const note=document.createElement('p');note.className='cmp-notice';note.textContent='Yalnızca sanal · gerçek emir gönderilmez. 8 saatte %1 TP; eski örnekler az ve bazıları tek güne ait. Yeni test 25.12.2026 09:55 TSİ itibarıyla.';root.append(note);
+ const sc=document.createElement('div');sc.className='cmp-scroll';sc.tabIndex=0;sc.setAttribute('role','region');sc.setAttribute('aria-label','Morning Star sanal testleri');
+ const table=document.createElement('table');table.className='cmp-table';
+ const head=table.createTHead().insertRow();
+ for(const label of ['BTC ST/STMA','TSİ','TF','BTC yön','Eski / yeni 8s TP','Bekleyen']){const th=document.createElement('th');th.scope='col';th.textContent=label;head.append(th)}
+ const body=table.createTBody();
+ for(const r of trials.filter(r=>tf==='all'||r.tf===tf)){
+   const tr=body.insertRow(),old=day==='all'?[r.old.hit,r.old.n]:r.old.parts[day]||[0,0],now=r.current[day];
+   const time=String(r.slot*4).padStart(2,'0')+'–'+String((r.slot*4+4)%24).padStart(2,'0');
+   for(const value of [r.state,time,compareTfLabel[r.tf],r.direction]){const td=tr.insertCell();td.textContent=value}
+   tr.append(cmpCell({hit:old[0],n:old[1],rate:old[1]?old[0]/old[1]*100:null},now));
+   tr.insertCell().textContent=compareData.morning?.available?now.pending:'—';
+ }
+ sc.append(table);root.append(sc);
+}
 function renderComparison(){
  const root=document.getElementById('cmpMatrices'),section=document.getElementById('perfCompare');section.hidden=!compareData;
  if(!compareData){root.replaceChildren();return}
@@ -541,6 +560,7 @@ function renderComparison(){
   cmpMatrix(root,'Gerçek Bull · tüm eski kapanışlar',b.realAll,c.realAll,[['Bull (toplam)','Bull toplam']],tf,day,h,[]);
   cmpMatrix(root,'Gerçek filtreye uyan tüm adaylar · sanal TP',b.paper,c.eligible,p,tf,day,h);
  }else{
+  morningResearchTable(root,tf,day);
   cmpMatrix(root,selected?'Sanal · V2 seçilen / eski tümü':'Sanal · tüm formasyonlar',b.paper,selected?c.selected:c.paper,comparePatterns,tf,day,h);
  }
 }
