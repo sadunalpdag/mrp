@@ -15,21 +15,38 @@ FEE=.0005   # paper assumptions, not an exchange account quote
 SLIP=.0001
 HOLD=1800
 ZONE=ZoneInfo("Europe/Paris")
-PROMPT_VERSION="btc-scalp-paper-v2-1"
+LEGACY_VERSION="btc-scalp-paper-v2-1"
+PROMPT_VERSION="btc-scalp-paper-v2-2"
+TARGETS={"S2":.002,"S3":.003,"S4":.004,"S5":.005}
 PROMPT="""You are an isolated BTCUSDT paper scalping research model. Never execute or recommend real orders.
-Use only the provided closed candles, computed indicators and matured paper outcomes. Predict the mutually
-exclusive first +0.2% move, first -0.2% move, or neither in the next 30 minutes. Prefer WAIT when unclear.
-Consider volatility, trend, momentum and cost estimates. Do not force trades to meet a daily target.
-Return JSON with decision LONG/SHORT/WAIT, p_up, p_down, p_neither (sum 1), regime, and concise Turkish reason.
-The probabilities are experimental estimates, not calibrated guarantees. Do not change rules or invent data."""
+Use only provided closed candles, indicators and matured paper outcomes. Choose ONE common direction LONG/SHORT/WAIT.
+For that direction independently estimate probability p2,p3,p4,p5 of hitting the respective gross price target
+0.2%,0.3%,0.4%,0.5% BEFORE an adverse 0.2% stop and within 30 minutes. Probabilities must be non-increasing
+with target size; timeout and stop are failures. If WAIT, still estimate for the more plausible direction.
+Consider volatility, trend, momentum and costs. Do not force trades to meet a daily target.
+Return JSON: decision, p2,p3,p4,p5, regime and concise Turkish reason. Experimental estimates, not guarantees."""
 HEADER=["kind","payload"]
 def dump(x):return json.dumps(x,ensure_ascii=False,separators=(",",":"),allow_nan=False)
 def localday(t):return dt.datetime.fromtimestamp(t,ZONE).date().isoformat()
 def cap():return min(480,max(0,int(os.getenv("BTC_SCALP_V2_GEMINI_DAILY_LIMIT","96"))))
-def new_state(now):
-    return dict(version=PROMPT_VERSION,balance=INITIAL,day=localday(now),day_start=INITIAL,
+def new_scenario(now, sid="S2"):
+    tp=TARGETS[sid]
+    return dict(scenario=sid,tp=tp,balance=INITIAL,day=localday(now),day_start=INITIAL,
                 calls=0,last_slot=0,last_bar=0,position=None,pending=None,events=[],last=None,
-                closed=0,wins=0,net=0.0,peak=INITIAL,drawdown=0.0,r2="pending")
+                closed=0,wins=0,net=0.0,peak=INITIAL,drawdown=0.0,duration_total=0,duration_count=0)
+
+def new_state(now):
+    return dict(version=PROMPT_VERSION,day=localday(now),calls=0,last_slot=0,last=None,events=[],r2="pending",
+                scenarios={sid:new_scenario(now,sid) for sid in TARGETS})
+
+def migrate(st):
+    if st.get("version")==PROMPT_VERSION:return st
+    if st.get("version")!=LEGACY_VERSION:raise ValueError("R2_RESTORE_VERSION")
+    root=new_state(int(time.time()));root.update({k:st[k] for k in ("day","calls","last_slot","last","r2")})
+    root["events"]=[dict(r,scenario="S2") for r in st["events"]]
+    prior=root["scenarios"]["S2"];prior.update({k:st[k] for k in ("balance","day","day_start","last_bar","position","pending","closed","wins","net","peak","drawdown","last")})
+    prior["last"]=dict(prior["last"],scenario="S2") if prior["last"] else None
+    return root
 
 def save(path,state):
     tmp=path.with_suffix(".tmp")
@@ -54,7 +71,7 @@ def archive(state,client,bucket):
     put(PREFIX+"/latest.parquet",[dict(utc=state["last_slot"],kind="state",payload=dump(state))])
 
 def restore(path,client,bucket):
-    if path.exists():return json.loads(path.read_text())
+    if path.exists():return migrate(json.loads(path.read_text()))
     import pyarrow.parquet as pq
     try:res=client.get_object(Bucket=bucket,Key=PREFIX+"/latest.parquet")
     except Exception as exc:
@@ -62,20 +79,20 @@ def restore(path,client,bucket):
             return new_state(int(time.time()))
         raise
     body=res["Body"]
-    try:raw=body.read(4_000_001)
+    try:raw=body.read(12_000_001)
     finally:body.close()
-    if len(raw)>4_000_000 or hashlib.sha256(raw).hexdigest()!=res.get("Metadata",{}).get("sha256"):
+    if len(raw)>12_000_000 or hashlib.sha256(raw).hexdigest()!=res.get("Metadata",{}).get("sha256"):
         raise ValueError("R2_RESTORE_VERIFY")
     rows=pq.read_table(io.BytesIO(raw)).to_pylist()
     if len(rows)!=1 or rows[0]["kind"]!="state":raise ValueError("R2_RESTORE_SCHEMA")
     state=json.loads(rows[0]["payload"])
-    if state["version"]!=PROMPT_VERSION:raise ValueError("R2_RESTORE_VERSION")
-    return state
+    return migrate(state)
 
 def event(st,kind,t,**fields):
     item=dict(kind=kind,t=int(t),**fields)
+    if st.get("scenario"):item["scenario"]=st["scenario"]
     st["events"].append(item)
-    st["events"]=st["events"][-2500:]
+    st["events"]=st["events"][-4500:]
     if kind=="decision":st["last"]=item
     # Controlled fields only. No prompt, secret, API response or order state.
     print("BTC_SCALP_V2",dump(item),flush=True)
@@ -125,19 +142,19 @@ def ask(st,bars,ft):
     if not key:raise RuntimeError("GEMINI_KEY_MISSING")
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",model):raise ValueError("MODEL")
     schema={"type":"OBJECT","properties":{"decision":{"type":"STRING","enum":["LONG","SHORT","WAIT"]},
-            "p_up":{"type":"NUMBER"},"p_down":{"type":"NUMBER"},"p_neither":{"type":"NUMBER"},
-            "regime":{"type":"STRING"},"reason":{"type":"STRING"}},"required":["decision","p_up","p_down","p_neither","regime","reason"]}
-    closed=[{k:r.get(k) for k in ("side","net","result","regime","confidence","reason")} for r in st["events"] if r["kind"]=="close"][-24:]
+            **{k:{"type":"NUMBER"} for k in ("p2","p3","p4","p5")},
+            "regime":{"type":"STRING"},"reason":{"type":"STRING"}},"required":["decision","p2","p3","p4","p5","regime","reason"]}
+    closed=[{k:r.get(k) for k in ("scenario","side","net","result","regime","confidence","reason")} for r in st["events"] if r["kind"]=="close"][-24:]
     payload=dict(symbol="BTCUSDT",price=bars[-1][4],features=ft,closed_1m=bars[-30:],
-                 outcomes=closed,fee_per_side=FEE,slippage_per_side=SLIP,tp=TP,stop=STOP)
+                 outcomes=closed,fee_per_side=FEE,slippage_per_side=SLIP,targets=TARGETS,stop=STOP)
     r=requests.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",
         headers={"x-goog-api-key":key},json={"systemInstruction":{"parts":[{"text":PROMPT}]},
         "contents":[{"parts":[{"text":dump(payload)}]}],"generationConfig":{"responseMimeType":"application/json","responseSchema":schema,"temperature":.1,"maxOutputTokens":1024}},timeout=(5,30))
     r.raise_for_status();obj=r.json()
     parts=obj["candidates"][0]["content"]["parts"]
     d=json.loads("".join(p.get("text","") for p in parts if not p.get("thought")))
-    probs=[d.get(k) for k in ("p_up","p_down","p_neither")]
-    if d.get("decision") not in ("LONG","SHORT","WAIT") or any(not isinstance(p,(int,float)) or isinstance(p,bool) or not math.isfinite(p) or not 0<=p<=1 for p in probs) or abs(sum(probs)-1)>.03:raise ValueError("GEMINI_SCHEMA")
+    probs=[d.get(k) for k in ("p2","p3","p4","p5")]
+    if d.get("decision") not in ("LONG","SHORT","WAIT") or any(not isinstance(p,(int,float)) or isinstance(p,bool) or not math.isfinite(p) or not 0<=p<=1 for p in probs) or any(a<b for a,b in zip(probs,probs[1:])):raise ValueError("GEMINI_SCHEMA")
     for k in ("reason","regime"):
         if not isinstance(d.get(k),str) or not d[k].strip():raise ValueError("GEMINI_SCHEMA")
         d[k]=" ".join(d[k].split())[:300 if k=="reason" else 40]
@@ -159,7 +176,7 @@ def advance(st,bars):
                 side=1 if p["side"]=="LONG" else -1
                 entry=o*(1+side*SLIP)
                 notional=min(st["balance"],st["balance"]*.002/(STOP+2*(FEE+SLIP)))
-                st["position"]=dict(**p,entry=entry,qty=notional/entry,opened=t,target=entry*(1+side*TP),stop=entry*(1-side*STOP))
+                st["position"]=dict(**p,entry=entry,qty=notional/entry,opened=t,target=entry*(1+side*st["tp"]),stop=entry*(1-side*STOP))
                 st["pending"]=None;event(st,"open",t,side=p["side"],entry=entry,target=st["position"]["target"],stop=st["position"]["stop"],reason=p["reason"])
         p=st["position"]
         if p:
@@ -172,6 +189,7 @@ def advance(st,bars):
                 exit_price=level*(1-side*SLIP)
                 net=side*(exit_price-p["entry"])*p["qty"]-FEE*(p["entry"]+exit_price)*p["qty"]
                 st["balance"]+=net;st["net"]+=net;st["closed"]+=1;st["wins"]+=int(net>0)
+                st["duration_total"]+=t+60-p["opened"];st["duration_count"]+=1
                 st["peak"]=max(st["peak"],st["balance"]);st["drawdown"]=max(st["drawdown"],st["peak"]-st["balance"])
                 event(st,"close",t+60,side=p["side"],entry=p["entry"],exit=exit_price,net=net,
                       result="STOP_BOTH" if hit and stop else "STOP" if stop else "TP" if hit else "TIMEOUT",
@@ -179,13 +197,18 @@ def advance(st,bars):
                 st["position"]=None
         st["last_bar"]=t
 
-def report(st):
+def scenario_report(st):
     pos=st["position"]; pending=st["pending"]
-    return dict(paper=True,model=PROMPT_VERSION,balance=st["balance"],initial=INITIAL,day=st["day"],
+    return dict(scenario=st["scenario"],paper=True,model=PROMPT_VERSION,balance=st["balance"],initial=INITIAL,day=st["day"],
                 day_start=st["day_start"],day_net=st["balance"]-st["day_start"],daily_target=st["day_start"]*DAILY_TARGET,
-                stop_daily=st["day_start"]*DAILY_LOSS,calls=st["calls"],cap=cap(),closed=st["closed"],wins=st["wins"],
-                net=st["net"],drawdown=st["drawdown"],last=st["last"],position=pos,pending=pending,archive=st["r2"],
-                updated=st["last_slot"],fee=FEE,slip=SLIP,tp=TP,stop=STOP)
+                stop_daily=st["day_start"]*DAILY_LOSS,closed=st["closed"],wins=st["wins"],
+                net=st["net"],drawdown=st["drawdown"],last=st["last"],position=pos,pending=pending,
+                avg_hold_minutes=st["duration_total"]/st["duration_count"]/60 if st["duration_count"] else None,
+                fee=FEE,slip=SLIP,tp=st["tp"],stop=STOP)
+
+def report(st):
+    scenarios=[scenario_report(st["scenarios"][sid]) for sid in TARGETS]
+    return dict(scenarios[0],scenarios=scenarios,calls=st["calls"],cap=cap(),archive=st["r2"],updated=st["last_slot"])
 def publish(st):
     from __main__ import _get_gspread_client, GOOGLE_SHEETS_ID
     from gspread.exceptions import WorksheetNotFound
@@ -200,49 +223,67 @@ def publish(st):
     rows += [["",""]]*(122-len(rows))
     tab.update(range_name="A1:B122",values=rows,raw=True)
 
+def collect(root,sc):
+    root["events"].extend(sc["events"]);sc["events"].clear()
+    root["events"].sort(key=lambda r:r["t"])
+    root["events"]=root["events"][-4500:]
+
 def step(st,path,slot):
     if slot<=st["last_slot"]:return
-    # Claim first: a terminated Gemini request is never automatically billed twice.
     st["last_slot"]=slot
     if st["day"]!=localday(slot):
-        st["day"]=localday(slot);st["day_start"]=st["balance"];st["calls"]=0
+        st["day"]=localday(slot);st["calls"]=0
+    for sc in st["scenarios"].values():
+        if sc["day"]!=st["day"]:sc["day"]=st["day"];sc["day_start"]=sc["balance"]
     save(path,st)
-    d=None; price=None; reason=""; decision="WAIT"; gate=""
+    d=None;price=None;gates={};eligible=[];global_gate=""
     try:
-        bars=market(slot);price=bars[-1][4];advance(st,bars);ft=features(bars)
-        diff=st["balance"]-st["day_start"]
-        if st["position"] or st["pending"]:gate="Sanal pozisyon/giriş bekliyor"
-        elif diff>=st["day_start"]*DAILY_TARGET:gate="Günlük hedefe ulaşıldı"
-        elif diff<=-st["day_start"]*DAILY_LOSS:gate="Günlük zarar limiti"
-        elif st["r2"]=="error":gate="R2 arşiv onayı bekleniyor"
-        elif st["calls"]>=cap():gate="Gemini günlük kotası doldu"
-        elif slot%(8*3600)>=8*3600-2400:gate="Varsayılan fonlama penceresi yaklaşıyor"
-        elif ft.get("3m",{}).get("atr",0)<price*.0004:gate="3 dakika volatilitesi yetersiz"
-        elif time.time()-slot>140:gate="Gecikmiş karar"
-        else:
-            st["calls"]+=1;save(path,st);d=ask(st,bars,ft);reason=d["reason"]
-            proposed=d["decision"];p=d["p_up"] if proposed=="LONG" else d["p_down"]
-            # Conservative estimated net edge; uncalibrated probabilities used only in this paper experiment.
-            ev=p*TP-(1-p)*STOP-2*(FEE+SLIP)
+        bars=market(slot);price=bars[-1][4];ft=features(bars)
+        for sid,sc in st["scenarios"].items():
+            try:advance(sc,bars)
+            except ValueError as exc:gates[sid]=str(exc)
+            collect(st,sc)
+            if sid in gates:continue
+            diff=sc["balance"]-sc["day_start"]
+            if sc["position"] or sc["pending"]:gates[sid]="Sanal pozisyon/giriş bekliyor"
+            elif diff>=sc["day_start"]*DAILY_TARGET:gates[sid]="Günlük hedefe ulaşıldı"
+            elif diff<=-sc["day_start"]*DAILY_LOSS:gates[sid]="Günlük zarar limiti"
+            else:eligible.append(sid)
+        if st["r2"]=="error":global_gate="R2 arşiv onayı bekleniyor"
+        elif st["calls"]>=cap():global_gate="Gemini günlük kotası doldu"
+        elif slot%(8*3600)>=8*3600-2400:global_gate="Varsayılan fonlama penceresi yaklaşıyor"
+        elif ft.get("3m",{}).get("atr",0)<price*.0004:global_gate="3 dakika volatilitesi yetersiz"
+        elif time.time()-slot>140:global_gate="Gecikmiş karar"
+        elif eligible:
+            st["calls"]+=1;save(path,st);d=ask(st,bars,ft)
+    except Exception as exc:
+        known={"INVALID_BAR","STALE_OR_GAP","UNRESOLVED_PAPER_GAP","GEMINI_SCHEMA","GEMINI_KEY_MISSING","MODEL"}
+        tag=str(exc) if str(exc) in known else type(exc).__name__
+        code=getattr(getattr(exc,"response",None),"status_code",None)
+        global_gate="Veri veya Gemini erişimi: "+tag+(" HTTP "+str(code) if code else "")
+    entry_time=(int(time.time())//60+1)*60
+    for sid,sc in st["scenarios"].items():
+        decision="WAIT";gate=gates.get(sid,global_gate);p=d.get("p"+sid[1:]) if d else None
+        if not gate and sid in eligible and d:
+            proposed=d["decision"]
+            ev=p*sc["tp"]-(1-p)*STOP-2*(FEE+SLIP)
             if proposed=="WAIT":gate="Gemini bekliyor"
             elif ev<=0 or p<.8:gate="Tahmini net avantaj yetersiz"
             elif time.time()-slot>150:gate="Gemini yanıtı gecikti"
             else:
                 decision=proposed
-                st["pending"]=dict(side=decision,eligible=(int(time.time())//60+1)*60,
-                    confidence=p,regime=d["regime"],reason=reason)
+                sc["pending"]=dict(side=decision,eligible=entry_time,
+                    confidence=p,regime=d["regime"],reason=d["reason"])
                 gate="Sanal giriş onaylandı; sonraki mum bekleniyor"
-    except Exception as exc:
-        known={"INVALID_BAR","STALE_OR_GAP","UNRESOLVED_PAPER_GAP","GEMINI_SCHEMA","GEMINI_KEY_MISSING","MODEL"}
-        tag=str(exc) if str(exc) in known else type(exc).__name__
-        code=getattr(getattr(exc,"response",None),"status_code",None)
-        gate="Veri veya Gemini erişimi: "+tag+(" HTTP "+str(code) if code else "")
-    event(st,"decision",slot,decision=decision,price=price,reason=reason or gate,gate=gate,
-          model_decision=d.get("decision") if d else None,p_up=d.get("p_up") if d else None,
-          p_down=d.get("p_down") if d else None,p_neither=d.get("p_neither") if d else None,
-          regime=d.get("regime") if d else None,gemini_model=d.get("model") if d else None,
-          tokens=d.get("tokens") if d else None,balance=st["balance"])
+        gate=gate or "Ortak veri bekleniyor"
+        event(sc,"decision",slot,decision=decision,price=price,reason=d["reason"] if d else gate,gate=gate,
+              model_decision=d.get("decision") if d else None,probability=p,
+              regime=d.get("regime") if d else None,gemini_model=d.get("model") if d else None,
+              tokens=d.get("tokens") if d and sid=="S2" else None,balance=sc["balance"])
+        collect(st,sc)
+    st["last"]={"t":slot}
     save(path,st)
+
 def run():
     from btc_st_ai_prediction import storage
     root=Path(os.getenv("DATA_DIR") or "/data")/"btc_ai_scalp_v2"
@@ -254,7 +295,9 @@ def run():
             if st is None:
                 client,bucket=storage();st=restore(path,client,bucket)
                 if st["last_slot"] and (not st["last"] or st["last"]["t"]!=st["last_slot"]):
-                    event(st,"decision",st["last_slot"],decision="WAIT",reason="Önceki karar yeniden başlatma nedeniyle tamamlanmadı",gate="INTERRUPTED",balance=st["balance"])
+                    for sc in st["scenarios"].values():
+                        event(sc,"decision",st["last_slot"],decision="WAIT",reason="Önceki karar yeniden başlatma nedeniyle tamamlanmadı",gate="INTERRUPTED",balance=sc["balance"]);collect(st,sc)
+                    st["last"]={"t":st["last_slot"]}
                 save(path,st)
             slot=int((time.time()-10)//180)*180
             if slot>st["last_slot"]:
