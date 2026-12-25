@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+import coinbeacon_scan_schedule as cb_scan
 import btc_virtual_direction as virtual
 import eth_pattern_context as eth
 import formation_filters_v2 as filters
@@ -26,10 +27,7 @@ PARIS = ZoneInfo("Europe/Paris")
 FRAMES = ("15m", "1h", "4h", "1d")
 BAR = 900_000
 HORIZON = 8 * 3_600_000
-SCAN_INTERVAL = 8 * 3_600_000
 _STARTED = False
-_USAGE_AT = 0.0
-_USAGE = None
 HEADERS = ["ID", "Coin", "Pattern", "TF", "Entry Paris", "Entry UTC",
            "Entry", "TP +1%", "8h deadline UTC", "Status", "TP reached",
            "TP time UTC", "8h close", "8h return %", "Max up %",
@@ -77,25 +75,6 @@ def _api(path, params=None):
         raise RuntimeError("COINBEACON_RATE_LIMIT")
     r.raise_for_status()
     return r.json()
-
-
-def _scan_quota_ok():
-    # Detector boards cost 5 credits. Preserve headroom for existing MRP services
-    # rather than exhausting the shared key (8h outcomes use Binance).
-    global _USAGE_AT, _USAGE
-    if time.time() - _USAGE_AT > 300:
-        _USAGE_AT = time.time()
-        try:
-            d = _api("/public/usage")
-            _USAGE = (float((d.get("today") or {})["creditsLeft"]),
-                      float((d.get("thisMinute") or {})["creditsLeft"]))
-        except (ValueError, TypeError, KeyError, RuntimeError, requests.RequestException):
-            _USAGE = None
-    if _USAGE is None:
-        LOG.warning("Candlestick scan skipped: API quota status unavailable")
-        return False
-    daily, minute = _USAGE
-    return daily >= 155 and minute >= 10
 
 
 def _number(value):
@@ -360,7 +339,6 @@ def _archive(db, now):
 
 
 def step():
-    global _USAGE
     now = int(time.time()*1000)
     with _db() as db:
         for rec in db.execute("SELECT * FROM signals WHERE state IN ('ACTIVE','TP_HIT') AND deadline_ms<=? ORDER BY deadline_ms", (now,)).fetchall():
@@ -370,25 +348,19 @@ def step():
                 LOG.warning("Candlestick 8h result pending for %s: %s", rec["symbol"], type(exc).__name__)
         _sheet(db)
         _archive(db, now)
-        # Persist scan cadence across worker restarts; settlement still runs every 15m.
-        last = db.execute("SELECT last_scan_ms FROM scan_state WHERE id=1").fetchone()
-        if last and now - last[0] < SCAN_INTERVAL:
+        due=cb_scan.due_frames(now)
+        if not due:
             return
-        if not _scan_quota_ok():
-            return
-        db.execute("INSERT OR REPLACE INTO scan_state VALUES (1,?)", (now,))
-        db.commit()
         active = {x["symbol"] for x in db.execute("SELECT symbol FROM signals WHERE state='ACTIVE' AND deadline_ms>?", (int(time.time()*1000),))}
         got_direction = False
         decision = None
-        for tf in FRAMES:
+        for tf in due:
+            if not cb_scan.claim_frame(db,tf,now):
+                continue
             try:
-                if not _scan_quota_ok():
-                    break
-                data = _api("/public/detectors/candlesticks",
-                            {"exchange":"binance-futures","timeframe":tf,"quote":"USDT"})
-                if _USAGE is not None:
-                    _USAGE = (_USAGE[0] - 5, _USAGE[1] - 5)
+                data = cb_scan.board("candlesticks",
+                            {"exchange":"binance-futures","timeframe":tf,"quote":"USDT"},
+                            reserve=150,minute_min=10)
                 if data.get("kind") != "candlesticks" or data.get("timeframe") != tf:
                     raise ValueError("DETECTOR_WRONG_BOARD")
                 board = data.get("items", [])
@@ -437,6 +409,9 @@ def step():
                     _notify(f"🟢 CANDLESTICK SANAL LONG\n{symbol} | {name} | {tf}\n"
                             f"Giriş: {entry:.9g} | TP %1: {entry*1.01:.9g}\n"
                             f"8 saat takip | Aktif coin: {len(active)}")
+            except cb_scan.QuotaDeferred as exc:
+                print("[CANDLESTICK QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
+                break
             except Exception as exc:
                 LOG.warning("Candlestick scan %s failed: %s", tf, type(exc).__name__)
         _sheet(db)
@@ -456,7 +431,7 @@ def start():
                 step()
             except Exception as exc:
                 LOG.warning("Candlestick observer cycle error: %s", type(exc).__name__)
-            time.sleep(max(15, 900 - (time.time() % 900)))
+            time.sleep(cb_scan.seconds_to_close())
     threading.Thread(target=_observe_trades, daemon=True, name="candlestick-paper-ws").start()
     threading.Thread(target=loop, daemon=True, name="candlestick-paper").start()
     return True

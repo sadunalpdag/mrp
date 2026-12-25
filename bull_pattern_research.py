@@ -18,6 +18,7 @@ import formation_paper_ohlcv as paper_candles
 import bull_flag_paper as legacy
 import bull_pattern_entry_policy as bull_entry
 import bull_flag_video_shadow as video_shadow
+import coinbeacon_scan_schedule as cb_scan
 
 LOG = logging.getLogger("bull_pattern_research")
 FRAMES = ("15m", "1h", "4h", "1d")
@@ -397,6 +398,7 @@ def step():
     print("[BULL PATTERN SCAN] begin at_ms=%d" % now,flush=True)
     db=database()
     try:
+        due=cb_scan.due_frames(now)
         st, ma, btc = btc_flag_context.direction(now)
         higher = {'btc_distance': btc_flag_context.lookup(now), 'btc_virtual': virtual.at(now), 'eth_context': eth.at(now)}
         deadline = time.monotonic() + 15
@@ -411,17 +413,19 @@ def step():
         print("[FLAG BTC] direction=%s" % btc, flush=True)
         fresh=0
         bear_count=0
-        for tf in FRAMES:
+        for tf in due:
+            if not cb_scan.claim_frame(db,tf,now):
+                continue
             try:
                 params = {"exchange":"binance-futures","timeframe":tf,"quote":"USDT",
                           "type":"bull-flag,bull-pennant,bear-flag,bear-pennant"}
                 try:
-                    data = legacy._api("/public/detectors/patterns", params)
+                    data = cb_scan.board("patterns", params)
                 except legacy.requests.HTTPError as exc:
                     if getattr(exc.response, "status_code", None) not in (400, 422):
                         raise
                     LOG.warning("Bear Pennant query rejected on %s; keeping prior detectors", tf)
-                    data = legacy._api("/public/detectors/patterns",
+                    data = cb_scan.board("patterns",
                                        dict(params,type="bull-flag,bull-pennant,bear-flag"))
                 observed_at = time.time()
                 if data.get("kind")!="patterns" or data.get("timeframe")!=tf:
@@ -501,6 +505,9 @@ def step():
                     legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
                         "Durum: %s | Konum: %s\nAlt: %s | Üst: %s" %
                         (sym,tf,kind,status,position,lower,upper))
+            except cb_scan.QuotaDeferred as exc:
+                print("[BULL PATTERN QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
+                break
             except Exception as exc:
                 print("[BULL PATTERN SCAN ERROR] tf=%s error=%s detail=%s" % (tf,type(exc).__name__,str(exc)[:160]),flush=True)
                 LOG.warning("Bull patterns scan %s failed: %s",tf,type(exc).__name__)
@@ -532,7 +539,7 @@ def start():
                 step()
             except Exception:
                 LOG.exception("Bull pattern observer error")
-            time.sleep(max(30,900-(time.time()%900)))
+            time.sleep(cb_scan.seconds_to_close())
     threading.Thread(target=run,name="bull-pattern-research",daemon=True).start()
     return True
 
