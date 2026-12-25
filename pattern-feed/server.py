@@ -120,6 +120,34 @@ def read_closed():
     if not clean: raise ValueError('No confirmed closes')
     return json.dumps(dict(rows=sorted(clean,key=lambda r:r[1],reverse=True)[:100],ts=int(time.time())),ensure_ascii=False).encode()
 
+# Public metrics only; the research archive, raw prompts and API key remain private.
+AI_HEADER=["pair","tf","model","slots","available","signals","direction_hit","direction_n",
+          "fib_hit","fib_n","invalid","ambiguous","tp8","n8","tp24","n24","tp48","n48",
+          "tp72","n72","worst_mae","paired_hit","paired_n","latest_wave","latest_side",
+          "latest_target","latest_stop","latest_utc","study_start","study_end","updated",
+          "requests_today","tokens_today","api_model","prompt_version","gap_n"]
+def read_elliott_ai():
+    args=urlencode(dict(tqx='out:json',sheet='Elliott AI Compare',range='A1:AJ25',headers='1'))
+    url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
+    with urlopen(url,timeout=15) as r:
+        raw=r.read(200001).decode('utf-8')
+    if len(raw)>200000: raise ValueError("oversize")
+    prefix='google.visualization.Query.setResponse('
+    start=raw.index(prefix)+len(prefix)
+    obj=json.loads(raw[start:raw.rindex(')')])
+    if obj.get('status')!='ok': raise ValueError("sheet unavailable")
+    tab=obj['table']
+    if [c.get('label') for c in tab['cols']]!=AI_HEADER: raise ValueError("header")
+    records=[]
+    for row in tab['rows']:
+        cells=[c.get('v') if c else None for c in row['c']]
+        d=dict(zip(AI_HEADER,cells))
+        if d.get('pair') not in ('BTCUSDT','ETHUSDT') or d.get('tf') not in ('15m','1h','4h','1d') or d.get('model') not in ('V2','Gemini','Hybrid'):
+            raise ValueError("invalid category")
+        records.append(d)
+    if len(records)!=24 or len({(d['pair'],d['tf'],d['model']) for d in records})!=24:
+        raise ValueError("incomplete report")
+    return {"rows":records,"updated":max(d["updated"] for d in records)}
 performance_lock=threading.Lock()
 performance_cache={}
 
@@ -129,7 +157,7 @@ class API(BaseHTTPRequestHandler):
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
-        elif self.path in ('/formation-v2','/st-paper','/paper-72h','/bull-bounce'):
+        elif self.path in ('/formation-v2','/st-paper','/paper-72h','/bull-bounce','/elliott-ai'):
             with performance_lock:
                 now=time.time()
                 cached=performance_cache.get(self.path)
@@ -137,7 +165,7 @@ class API(BaseHTTPRequestHandler):
                     data=cached[1]
                 else:
                     try:
-                        payload={'/formation-v2':performance.formation,'/st-paper':performance.st,'/paper-72h':performance.extended_paper,'/bull-bounce':performance.bull_bounce}[self.path]()
+                        payload={'/formation-v2':performance.formation,'/st-paper':performance.st,'/paper-72h':performance.extended_paper,'/bull-bounce':performance.bull_bounce,'/elliott-ai':read_elliott_ai}[self.path]()
                         data=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
                         performance_cache[self.path]=(now+60,data)
                     except Exception as exc:
@@ -197,3 +225,4 @@ if __name__=='__main__':
     for scan in scanners.values():
         threading.Thread(target=scan.run,daemon=True,name='supertrend-'+scan.FRAME).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','10000'))),API).serve_forever()
+

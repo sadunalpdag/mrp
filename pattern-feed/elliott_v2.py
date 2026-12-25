@@ -28,12 +28,12 @@ def parse(rows, step):
         raise ValueError('gapped V2 bars')
     return bars
 
-def update_rows(pair, step, end, fetch):
+def update_rows(pair, step, end, fetch, capture_end=None):
     """Fetch history only at cold start, incremental afterward. No moving anchor."""
     key=(pair,step)
     existing=STATE.get(key,[])
     # Finish the fixed study after the last possible target horizon.
-    cutoff=min(end,END//step*step+HORIZON*step)
+    cutoff=min(end, max(END//step*step+HORIZON*step, capture_end or 0))
     start=existing[-1][0] if existing else first_open(step)
     new=[]
     while start<cutoff:
@@ -249,3 +249,4 @@ def replay(bars,step,study_start=START,study_end=END):
                 candles=[[t,o,h,l,c] for t,h,l,c,o in bars[first:]],
                 stats=counts(history),confirmed_stats=counts([h for h in history if h['confirmation']['confirmed']]),
                 history=history[-30:],pivot_count=len(pivots))
+

@@ -1,10 +1,13 @@
 """Spot Elliott candidates. Each forecast sees closed bars through its issue only."""
 import json, time, threading, math
+from datetime import datetime, timezone
 import indicators
 import elliott_v2
 from urllib.request import urlopen
 
 FRAMES = {'15m':900,'1h':3600,'4h':14400,'1d':86400}
+AI_START = int(datetime(2026,12,25,16,15,tzinfo=timezone.utc).timestamp())
+AI_END = AI_START + 20*86400
 cache = {}
 lock = threading.Lock()
 
@@ -74,10 +77,18 @@ def fetch_v2(pair,step,start,end,limit):
 
 def refresh(pair,tf,step,end):
     url='https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=160&endTime=%d'%(pair,tf,end*1000-1)
-    with urlopen(url,timeout=10) as r: data=report(json.load(r),end,step)
+    with urlopen(url,timeout=10) as r: rows=json.load(r)
+    data=report(rows,end,step)
+    data['market_bars']=[[int(r[0])//1000+step,*map(float,r[1:6])] for r in rows]
     try:
-        bars=elliott_v2.update_rows(pair,step,end,fetch_v2)
-        data['v2']=elliott_v2.replay(bars,step)
+        old_cutoff=min(end,elliott_v2.END//step*step+elliott_v2.HORIZON*step)
+        compare_cutoff=min(end,AI_END//step*step+elliott_v2.HORIZON*step)
+        bars=elliott_v2.update_rows(pair,step,end,fetch_v2,capture_end=compare_cutoff)
+        # Original V2 study is unchanged, including its original cutoff.
+        data['v2']=elliott_v2.replay([b for b in bars if b[0]<=old_cutoff],step)
+        if end>=AI_START:
+            result=elliott_v2.replay(bars,step,study_start=AI_START,study_end=AI_END)
+            data['comparison_v2']={k:result[k] for k in ('asof','active','reason','study_start','study_end')}
     except Exception as e:
         print('WAVE_V2',pair,tf,type(e).__name__,getattr(e,'code',''),flush=True)
         with lock:
@@ -92,7 +103,9 @@ def run():
                 end=int(time.time()-8)//step*step
                 current=cache.setdefault(pair,{}).get(tf,{})
                 expected=min(end,elliott_v2.END//step*step+elliott_v2.HORIZON*step)
-                if current.get('end')==end and current.get('v2',{}).get('asof')==expected: continue
+                compare_expected=min(end,AI_END//step*step+elliott_v2.HORIZON*step)
+                compare_ready=end<AI_START or current.get('comparison_v2',{}).get('asof')==compare_expected
+                if current.get('end')==end and current.get('v2',{}).get('asof')==expected and compare_ready: continue
                 try: refresh(pair,tf,step,end)
                 except Exception as e: print('WAVE',pair,tf,type(e).__name__,getattr(e,'code',''),flush=True)
                 time.sleep(.35)
@@ -100,3 +113,4 @@ def run():
 
 def data():
     with lock: return json.dumps(cache,separators=(',',':')).encode()
+
