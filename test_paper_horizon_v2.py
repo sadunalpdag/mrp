@@ -23,7 +23,7 @@ class PaperHorizonTest(unittest.TestCase):
                 st.remember_bars(con,{"ABCUSDT":data},t+72*p.HOUR)
             for _ in p.HOURS:
                 out=p.rows(root,now,lambda *a:self.fail("ST cannot use Binance"))
-            self.assertEqual(out[1][17:],["NO_TP",-10.0,"NO_TP",-10.0,"NO_TP",-10.0,"TP",-10.0])
+            self.assertEqual(out[1][17:],["NO_TP",-10.0,"NO_TP",-10.0,"NO_TP",-10.0,"TP",-10.0,"NO_TP",-10.0])
     def test_incremental_binance_and_reuse_after_tp(self):
         t=1_798_000_200_000//p.STEP*p.STEP
         now=t+72*p.HOUR
@@ -34,9 +34,26 @@ class PaperHorizonTest(unittest.TestCase):
             return ([[i,100,101 if i>=t+30*p.HOUR else 100,95 if i<t+30*p.HOUR else 70 if i>t+30*p.HOUR else 98,100,1]
                      for i in range(start,end,p.STEP)],True)
         with tempfile.TemporaryDirectory() as root, patch.object(p,"source_rows",return_value=[row]):
-            for _ in range(4):out=p.rows(root,now,reader)
-            self.assertEqual(out[1][17:],["NO_TP",-5,"NO_TP",-5,"TP",-5,"TP",-5])
+            for _ in p.HOURS:out=p.rows(root,now,reader)
+            self.assertEqual(out[1][17:],["NO_TP",-5,"NO_TP",-5,"TP",-5,"TP",-5,"TP",-5])
             self.assertEqual(len(calls),3)
+    def test_backfill_36_preserves_legacy_final_results(self):
+        t=1_798_000_200_000//p.STEP*p.STEP
+        now=t+72*p.HOUR
+        row=("Pattern","a","ABCUSDT","bull-flag","15m","BUY",t,100,101,"YES","BUY","BUY","BUY","BUY","near",1,None)
+        calls=[]
+        def reader(symbol,start,end):
+            calls.append((start,end))
+            return ([[i,100,101 if i>=t+40*p.HOUR else 100,95,100,1]
+                     for i in range(start,end,p.STEP)],True)
+        with tempfile.TemporaryDirectory() as root, patch.object(p,"source_rows",return_value=[row]):
+            with patch.object(p,"HOURS",(8,24,48,72)):
+                for _ in range(4):p.rows(root,now,reader)
+            calls.clear()
+            out=p.rows(root,now,reader)
+            self.assertEqual(calls,[(t+24*p.HOUR,t+36*p.HOUR)])
+            self.assertEqual(out[0][-2:],["TP 36h","MAE 36h %"])
+            self.assertEqual(out[1][17:],["NO_TP",-5,"NO_TP",-5,"TP",-5,"TP",-5,"NO_TP",-5])
     def test_missing_never_counted_and_recovers(self):
         t=1_798_000_200_000//p.STEP*p.STEP
         row=("Candle","a","ABCUSDT","Hammer","1h","BUY",t,100,101,"YES","BUY","BUY","BUY","BUY","confirmed","",None)
@@ -46,12 +63,12 @@ class PaperHorizonTest(unittest.TestCase):
             def read(sym,start,end):
                 return ([[i,100,102,98,100,1] for i in range(start,end,p.STEP)],True)
             out=p.rows(root,t+10*p.HOUR,read)
-            self.assertEqual(out[1][17:],["TP",-2,"TP",-2,"TP",-2,"TP",-2])
+            self.assertEqual(out[1][17:],["TP",-2,"TP",-2,"TP",-2,"TP",-2,"TP",-2])
     def test_known_partial_entry_tp_has_no_fabricated_mae(self):
         t=1_798_000_200_000//p.STEP*p.STEP+1000
         row=("Candle","a","ABCUSDT","Morning Star","1h","BUY",t,100,101,"YES","BUY","BUY","BUY","BUY","confirmed","",t+1000)
         with tempfile.TemporaryDirectory() as root, patch.object(p,"source_rows",return_value=[row]):
             out=p.rows(root,t+9*p.HOUR,lambda *a:self.fail("no full bars before TP"))
-            self.assertEqual(out[1][17:],["TP","","TP","","TP","","TP",""])
+            self.assertEqual(out[1][17:],["TP","","TP","","TP","","TP","","TP",""])
 
 if __name__=="__main__":unittest.main()
