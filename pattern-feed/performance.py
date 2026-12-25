@@ -209,3 +209,58 @@ def st():
             sub=[r for r in rows if r[2]==tf and r[4]==direction]
             out.append(dict(tf=tf,direction=direction,h8=summary(sub,11),h24=summary(sub,12),missing8=sum(r[11]=="NO_DATA" for r in sub),missing24=sum(r[12]=="NO_DATA" for r in sub)))
     return dict(summaries=out,rows=[r[1:] for r in rows[:100]],ts=int(time.time()))
+
+
+LONG_HOURS=(8,24,48,72)
+LONG_HEADERS=["Source","ID","Coin","Pattern","TF","Direction","Entry UTC ms","Entry","Target",
+              "V2 selection","BTC ST","BTC STMA","ETH ST","ETH STMA","Initial status","Position","First TP UTC ms"]+[
+                  name for h in LONG_HOURS for name in (f"TP {h}h",f"MAE {h}h %")]
+
+def signed_number(value):
+    try:
+        val=float(str(value).replace(",","."))
+        return val if -1000000<=val<=0 else None
+    except (TypeError,ValueError):
+        return None
+
+def long_summary(rows,i):
+    result=summary(rows,i)
+    values=[v for r in rows if r[i] in ("TP","NO_TP") and (v:=signed_number(r[i+1])) is not None]
+    result.update(missing=sum(r[i]=="NO_DATA" for r in rows),
+                  mae_n=len(values),mae_avg=round(sum(values)/len(values),3) if values else None,
+                  mae_worst=min(values) if values else None)
+    return result
+
+def extended_paper():
+    source=read_sheet("SANAL_UZUN_TAKIP","A1:Y",LONG_HEADERS)
+    now=int(time.time()*1000)
+    rows=[];seen=set()
+    for row in source:
+        r=(row+[""]*25)[:25]
+        key=(r[0],r[1])
+        if r[0] not in ("Pattern","Candle","ST20") or not r[1] or key in seen or not re.fullmatch("[A-Z0-9]{1,30}USDT",r[2]) or r[4] not in ("15m","1h","4h","1d") or r[5] not in ("BUY","SELL"):continue
+        try:t=stamp(r[6])
+        except ValueError:continue
+        if not now-21*86400000<=t<=now:continue
+        r[6]=t
+        try:r[16]=stamp(r[16])
+        except ValueError:r[16]=None
+        for i in (17,19,21,23):
+            if r[i] not in ("TP","NO_TP","PENDING","NO_DATA"):r[i]="NO_DATA"
+            r[i+1]=signed_number(r[i+1])
+        seen.add(key);rows.append(r)
+    rows.sort(key=lambda r:r[6],reverse=True)
+    groups={}
+    for r in rows:
+        for tf in ("all",r[4]):
+            groups.setdefault((r[0],r[3],tf,r[5]),[]).append(r)
+    summaries=[dict(source=source,pattern=pattern,tf=tf,direction=side,total=len(sub),
+                    horizons={str(h):long_summary(sub,i) for h,i in zip(LONG_HOURS,(17,19,21,23))})
+               for (source,pattern,tf,side),sub in sorted(groups.items())]
+    # Do not expose internal IDs; keep a recent sample for every strategy/TF.
+    details=[]
+    for source in ("Pattern","Candle","ST20"):
+        for tf in ("15m","1h","4h","1d"):
+            details.extend([r[:1]+r[2:] for r in rows if r[0]==source and r[4]==tf][:100])
+    details.sort(key=lambda r:r[5],reverse=True)
+    return dict(summaries=summaries,rows=details,total=len(rows),ts=int(time.time()))

@@ -230,7 +230,7 @@ def calculate(bars, end, previous=None):
         st.update(prev=c,end=t+STEP)
     st['events'] = events
     st['ma_events']=ma_events
-    st['paper_bars']=paper_bars[-100:]
+    st['paper_bars']=paper_bars[-300:]  # 75h native candles for paper follow-up; no new market requests
     return st
 
 def update_coin(symbol, end):
