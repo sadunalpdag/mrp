@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime,timezone,timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from decimal import Decimal
 import formation_filters_v2 as p
 import bull_pattern_entry_policy as policy
@@ -23,6 +23,32 @@ class Tests(unittest.TestCase):
     self.assertTrue(p.match("bear-flag","15m","near",self.t,self.b))
     self.assertIsNone(p.fraction(bear,self.t,self.b))
     self.assertFalse(policy.strategy_enabled(bear))
+ def test_near_060_inclusive_both_bull_patterns(self):
+    for kind,hour in (("bull-flag",8),("bull-pennant",16)):
+        t=datetime(2026,12,25,hour,5,tzinfo=p.TR).timestamp()
+        b={**self.b,"close_ms":int(t//900)*900000}
+        for pos in (.6,.63,.69,.7,.77,.8,1):
+            r=p.candidate("c"*32,"WAXPUSDT",kind,"15m","near",pos,t,b)
+            with patch("btc_virtual_direction.at",return_value=b):
+                self.assertEqual(policy.fraction(r,t+1),Decimal("1"))
+                self.assertIsNone(policy.fraction(r,t+121))
+        for pos in (.5999,None,1.01):
+            r=p.candidate("c"*32,"WAXPUSDT",kind,"15m","near",pos,t,b)
+            self.assertIsNone(p.fraction(r,t,b))
+        r=p.candidate("c"*32,"WAXPUSDT",kind,"15m","forming",.79,t,b)
+        self.assertEqual(p.fraction(r,t,b),Decimal(".5"))
+        self.assertIsNone(p.fraction({**r,"initial_position":.8},t,b))
+    r=p.candidate("c"*32,"WAXPUSDT","bull-pennant","15m","near",.6,self.t,self.b)
+    self.assertIsNone(p.fraction(r,self.t,self.b)) # Hour rule unchanged.
+ def test_near_060_offer_does_not_bypass_other_gates(self):
+    callback=Mock(return_value=True)
+    r=p.candidate("c"*32,"WAXPUSDT","bull-flag","15m","near",.6,self.t,self.b)
+    with patch("btc_virtual_direction.at",return_value=self.b), patch.object(policy,"_SUBMITTER",callback):
+        self.assertTrue(policy.offer(r,self.t+1))
+        self.assertFalse(policy.offer({**r,"initial_position":.59},self.t+1))
+        self.assertFalse(policy.offer(r,self.t+121))
+        self.assertFalse(policy.offer({**r,"pattern":"bear-flag"},self.t+1))
+    callback.assert_called_once_with(r)
  def test_mixed_filter_and_hammer(self):
     t=datetime(2026,12,25,4,5,tzinfo=p.TR).timestamp()
     b=dict(st="SELL",ma="SELL",direction="Aşağı",close_ms=int(t//900)*900000)

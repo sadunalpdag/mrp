@@ -7,6 +7,7 @@ VERSION = "FORMATION_FILTERS_V2"
 TR = timezone(timedelta(hours=3))
 TARGETS = {"Bull": 95, "Bear": 95, "Hammer": 96}
 HAMMER_DAILY_TP = 6
+NEAR_MIN_POSITION = 0.60
 BULL = {
  ("BUY/BUY",8,"bull-flag"), ("BUY/BUY",16,"bull-flag"),
  ("SELL/BUY",8,"bull-pennant"), ("BUY/BUY",16,"bull-pennant"),
@@ -89,5 +90,5 @@ def fraction(record, now, btc):
         return Decimal("1")
     pos=record.get("initial_position")
     if status=="near":
-        return Decimal("1") if type(pos) in (int,float) and 0.8<=pos<=1 else None
+        return Decimal("1") if type(pos) in (int,float) and NEAR_MIN_POSITION<=pos<=1 else None
     return Decimal("0.5") if type(pos) in (int,float) and 0<=pos<0.8 else None
