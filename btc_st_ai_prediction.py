@@ -467,6 +467,9 @@ def run():
     last=None
     sheet_last=None
     report_retry=0
+    v2_last=None
+    v2_retry=0
+    v2_recovered=False
     log("START paper-only; no orders")
     try:
         while True:
@@ -488,6 +491,32 @@ def run():
                     save_research(db,t)
                     predict(db,t,f)
                     last=t
+                # Optional isolated shadow model. Never feed this output into any order policy.
+                if os.getenv("BTC_ST_AI_V2_ENABLED","0")=="1" and last is not None and time.monotonic()>=v2_retry:
+                    try:
+                        import btc_ai_prediction_v2 as v2
+                        if not v2_recovered:
+                            v2.init(db)
+                            if client is None:
+                                client,bucket_name=storage()
+                            if not db.execute("SELECT 1 FROM meta WHERE key='v2_restored'").fetchone():
+                                v2.restore(db,client,bucket_name)
+                                with db:
+                                    db.execute("INSERT OR IGNORE INTO meta VALUES ('v2_restored')")
+                            v2_recovered=True
+                        if last!=v2_last:
+                            v2.step(db,last)
+                            v2_last=last
+                            log("V2_SHADOW",last,v2.report(db,last))
+                            if last%(4*3600000)==0 and os.getenv("BTC_ST_AI_TELEGRAM_ENABLED","1")=="1" and 0<=int(time.time()*1000)-last<=180000:
+                                send_report(db,f"tg-v2-summary:{last}",v2.report_text(db,last))
+                        if db.execute("SELECT 1 FROM v2_dirty LIMIT 1").fetchone():
+                            if client is None:
+                                client,bucket_name=storage()
+                            v2.archive(db,client,bucket_name)
+                    except Exception as exc:
+                        v2_retry=time.monotonic()+60
+                        log("V2_RETRY",type(exc).__name__)
                 if db.execute("SELECT 1 FROM dirty LIMIT 1").fetchone():
                     if client is None:
                         client,bucket_name=storage()
