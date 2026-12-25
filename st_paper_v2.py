@@ -13,7 +13,24 @@ def db(root):
         id TEXT PRIMARY KEY,symbol TEXT,tf TEXT,t INTEGER,direction TEXT,
         price REAL,target REAL,btc_st TEXT,btc_ma TEXT,eth_st TEXT,eth_ma TEXT,
         tp8 TEXT,tp24 TEXT)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS paper_bars(
+        symbol TEXT,t INTEGER,high REAL,low REAL,close REAL,PRIMARY KEY(symbol,t))""")
     return con
+
+def remember_bars(con,bars,end):
+    """Durable native Bybit prices for the independent long-horizon research."""
+    records=[]
+    for symbol,items in bars.items():
+        if not isinstance(symbol,str) or not symbol.endswith("USDT") or not isinstance(items,list):
+            continue
+        for item in items:
+            if not isinstance(item,list) or len(item)!=4:continue
+            t,h,l,c=item
+            if (type(t) is int and t%STEP==0 and end-7*86400000<=t<=end-STEP and
+                all(type(x) in (int,float) and math.isfinite(x) for x in (h,l,c)) and 0<l<=c<=h):
+                records.append((symbol,t,h,l,c))
+    con.executemany("INSERT OR IGNORE INTO paper_bars VALUES(?,?,?,?,?)",records)
+    con.execute("DELETE FROM paper_bars WHERE t<?",(end-7*86400000,))
 
 def captures(root,data,end):
     """Capture only the current closed bar. STMA is context, never a trigger."""
@@ -41,6 +58,7 @@ def captures(root,data,end):
                         (ident,sym,tf,end,side,price,price*(1.01 if side=="BUY" else .99),
                          valid(btc.get("side")),valid(btc.get("ma")),valid(eth.get("side")),valid(eth.get("ma"))))
         if tf=="15m":
+            remember_bars(con,data.get("paper_bars",{}),end)
             settle(con,data.get("paper_bars",{}),end)
 
 def settle(con,bars,end):

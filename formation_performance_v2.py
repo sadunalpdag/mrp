@@ -5,6 +5,7 @@ from pathlib import Path
 from formation_filters_v2 import VERSION,TARGETS,HAMMER_DAILY_TP,group,TR
 import st_paper_v2
 import external_formation_followup
+import paper_horizon_v2
 TITLE="FORMASYON_V2"
 HEADERS=["Mode","ID","Coin","Pattern","TF","Signal UTC ms","Selection","Weekpart","BTC ST","BTC STMA",
          "BTC Direction","ETH ST","ETH STMA","ETH Direction","ST First","STMA First",
@@ -113,6 +114,11 @@ def run(root,executor,credentials,log):
                 publish(book,st_paper_v2.TITLE,st_paper_v2.rows(root))
                 publish(book,external_formation_followup.TITLE,external_formation_followup.rows(root,executor.path,int(time.time()*1000)))
                 log("[FORMATION V2] performance sheets published")
+                try:
+                    publish(book,paper_horizon_v2.TITLE,paper_horizon_v2.rows(root,int(time.time()*1000)))
+                    log("[PAPER 72H] extended paper sheet published")
+                except Exception as exc:
+                    log("[PAPER 72H] reporting retry "+type(exc).__name__)
         except Exception as exc:
             log("[FORMATION V2] reporting retry "+type(exc).__name__)
         time.sleep(900)
