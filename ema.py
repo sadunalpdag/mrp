@@ -16534,6 +16534,14 @@ if __name__=="__main__":
         _ew_threading.Thread(target=_archive_waves, daemon=True, name="elliott-archive").start()
     except Exception as _ew_error:
         print('EW_ARCHIVE disabled', type(_ew_error).__name__, flush=True)
+    # Independent paper-only study; never passes decisions into the broker.
+    if os.getenv("BTC_SCALP_V2_ENABLED","0")=="1":
+        try:
+            import threading as _scalp_v2_threading
+            from btc_ai_scalp_v2 import run as _scalp_v2_run
+            _scalp_v2_threading.Thread(target=_scalp_v2_run,daemon=True,name="btc-scalp-v2-paper").start()
+        except Exception as _scalp_v2_error:
+            print("BTC_SCALP_V2 disabled",type(_scalp_v2_error).__name__,flush=True)
     main()
 
                          
