@@ -670,7 +670,7 @@ function renderComparison(){
 }
 for(const id of ['cmpTF','cmpDay','cmpH','cmpSelected'])document.getElementById(id).addEventListener('change',renderComparison);
 
-const longName={Pattern:'Bull/Bear Pattern',Candle:'Candle',ST20:'ST 20'},longHours=[8,24,48,72];
+const longName={Pattern:'Bull/Bear Pattern',Candle:'Candle',ST20:'ST 20'},longHours=[8,24,36,48,72];
 function maeText(value){return Number.isFinite(value)?value.toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'%':'—'}
 function longCount(z){return {label:(z.n?('%'+z.rate.toLocaleString('tr-TR',{maximumFractionDigits:1})+' · '+z.hit+'/'+z.n):'— · 0/0')+' | '+z.pending+' bekliyor / '+z.missing+' eksik',cls:z.n?'':'pending'}}
 function drawLong(){
@@ -678,12 +678,12 @@ function drawLong(){
  const src=document.getElementById('longSource').value,tf=document.getElementById('longTF').value;
  const sub=longData.summaries.filter(r=>(src==='all'||src===r.source)&&r.tf===tf);
  const cols=longHours.flatMap(h=>[h+'s TP / N',h+'s MAE ort. / en kötü']);
- const rows=sub.map(r=>[longName[r.source],r.pattern,r.direction==='BUY'?'LONG':'SHORT',r.total,...longHours.flatMap(h=>{const z=r.horizons[h];return [longCount(z),maeText(z.mae_avg)+' / '+maeText(z.mae_worst)+' ('+z.mae_n+')']})]);
+ const rows=sub.map(r=>[longName[r.source],r.pattern,r.direction==='BUY'?'LONG':'SHORT',r.total,...longHours.flatMap(h=>{const z=r.horizons[h]||{n:0,hit:0,pending:r.total,missing:0,mae_n:0,mae_avg:null,mae_worst:null};return [longCount(z),maeText(z.mae_avg)+' / '+maeText(z.mae_worst)+' ('+z.mae_n+')']})]);
  perfTable('perfSummary',['Strateji','Formasyon','Yön','Kayıt',...cols],rows);
  const detail=longData.rows.filter(r=>(src==='all'||src===r[0])&&(tf==='all'||tf===r[3]));
  perfTable('perfDetails',['Strateji','Coin','Formasyon','TF','Yön','Giriş (TSİ)','Fiyat','%1 hedef','V2','BTC ST / STMA','ETH ST / STMA','İlk TP (TSİ)',...longHours.map(h=>h+'s TP · MAE')],detail.slice(0,250).map(r=>[
   longName[r[0]],r[1],r[2],r[3],r[4]==='BUY'?'LONG':'SHORT',perfDate(r[5]),r[6],r[7],r[8],r[9]+'/'+r[10],r[11]+'/'+r[12],r[15]?perfDate(r[15]):'—',
-  ...longHours.map((h,i)=>{const a=r[16+2*i],m=r[17+2*i];return {label:outcome(a)+' · '+maeText(m),cls:a==='TP'?'good':a==='NO_TP'?'bad':'pending'}})
+  ...longHours.map(h=>{const i=(longData.hours||[8,24,48,72]).indexOf(h),a=i<0?'PENDING':r[16+2*i],m=i<0?null:r[17+2*i];return {label:outcome(a)+' · '+maeText(m),cls:a==='TP'?'good':a==='NO_TP'?'bad':'pending'}})
  ]));
 }
 for(const id of ['longSource','longTF'])document.getElementById(id).addEventListener('change',drawLong);
@@ -754,7 +754,7 @@ async function refreshPerformance(){
  if(!res.ok)throw Error();const d=await res.json();if(location.hash!==page||request!==perfRequest)return;
  if(extended){
    compareData=null;renderComparison();lead.hidden=true;longData=d;
-   info.textContent='Sadece sanal · %1 TP · 8/24/48/72 saat. MAE: ilk TP’ye kadar (TP yoksa süre sonuna kadar) en kötü ters fiyat hareketi; 15 dk mumların TP mumundaki uç değeri dahil, mum içi sıra bilinmez. Kaldıraç/komisyon yok. Pattern ve Candle: Binance Futures; ST: Bybit. Başlangıçta önceki 72 saatlik girişler dahil, toplam '+d.total+' kayıt.';
+   info.textContent='Sadece sanal · %1 TP · 8/24/36/48/72 saat. MAE: ilk TP’ye kadar (TP yoksa süre sonuna kadar) en kötü ters fiyat hareketi; 15 dk mumların TP mumundaki uç değeri dahil, mum içi sıra bilinmez. Kaldıraç/komisyon yok. Pattern ve Candle: Binance Futures; ST: Bybit. Başlangıçta önceki 72 saatlik girişler dahil, toplam '+d.total+' kayıt.';
    drawLong();
  }else if(stma){
    compareData=null;renderComparison();lead.hidden=true;
