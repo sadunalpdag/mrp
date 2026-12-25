@@ -115,7 +115,7 @@ body:has(#performanceV2:not([hidden])){max-width:1450px}
 const frameMenu=document.querySelector('#frames')
 const frameOptions={'#ilk-25':['15m','15 dk',900000],'#ilk-25-1h':['1h','1 saat',3600000],'#ilk-25-4h':['4h','4 saat',14400000],'#ilk-25-1d':['1d','1 gün',86400000]}
 let activeFrame, marketBusy=false, marketData=null
-let perfPage='',perfRequest=0;
+let perfPage='',perfRequest=0,longData=null;
 let compareData=null,compareReal=false;
 const pagesMenu=document.querySelector('#pages')
 pagesMenu.addEventListener('toggle',()=>{if(!pagesMenu.open)frameMenu.open=false})
@@ -567,7 +567,6 @@ function renderComparison(){
 }
 for(const id of ['cmpTF','cmpDay','cmpH','cmpSelected'])document.getElementById(id).addEventListener('change',renderComparison);
 
-let longData=null;
 const longName={Pattern:'Bull/Bear Pattern',Candle:'Candle',ST20:'ST 20'},longHours=[8,24,48,72];
 function maeText(value){return Number.isFinite(value)?value.toLocaleString('tr-TR',{minimumFractionDigits:2,maximumFractionDigits:2})+'%':'—'}
 function longCount(z){return {label:(z.n?('%'+z.rate.toLocaleString('tr-TR',{maximumFractionDigits:1})+' · '+z.hit+'/'+z.n):'— · 0/0')+' | '+z.pending+' bekliyor / '+z.missing+' eksik',cls:z.n?'':'pending'}}
