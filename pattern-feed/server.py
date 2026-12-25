@@ -204,24 +204,46 @@ performance_lock=threading.Lock()
 performance_cache={}
 bull_query_lock=threading.Lock()
 
+def read_scalp_v2():
+    rows=performance.read_sheet('BTC AI Scalp V2','A1:B122',['kind','payload'])
+    summary=None; events=[]
+    for row in rows:
+        if len(row)<2 or not row[0] or len(row[1])>20000:continue
+        if row[0] not in ('summary','decision','open','close','cancel'):continue
+        obj=json.loads(row[1])
+        if not isinstance(obj,dict):continue
+        if row[0]=='summary':
+            if obj.get('paper') is not True:raise ValueError('non-paper source')
+            summary=obj
+        elif obj.get('kind')==row[0] and isinstance(obj.get('t'),int):events.append(obj)
+    if summary is None:raise ValueError('missing scalp summary')
+    return {'status':'ok','summary':summary,'events':events[:120]}
+
+scalp_lock=threading.Lock()
+scalp_cache=None
+scalp_until=0
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
-        global closed_cache,closed_until,predict_cache,predict_until
+        global closed_cache,closed_until,predict_cache,predict_until,scalp_cache,scalp_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
         elif self.path=='/elliott-stocks': data=elliott_stocks.data()
         elif self.path=='/ai-predict':
-            with predict_lock:
+            data=b'{"status":"disabled"}'
+        elif self.path=='/btc-scalp-v2':
+            with scalp_lock:
                 now=time.time()
-                if now>=predict_until:
+                if now>=scalp_until:
                     try:
-                        predict_cache=json.dumps(ai_predict.read(),ensure_ascii=False,allow_nan=False).encode()
-                        predict_until=now+90
+                        scalp_cache=read_scalp_v2()
+                        scalp_until=now+45
                     except Exception as exc:
-                        print('AI_PREDICT_PANEL',type(exc).__name__,flush=True)
-                        predict_until=now+20
-                data=predict_cache
+                        print('SCALP_V2_PANEL',type(exc).__name__,flush=True)
+                        scalp_until=now+20
+                        if scalp_cache:scalp_cache={**scalp_cache,'status':'stale'}
+                data=json.dumps(scalp_cache or {'status':'waiting','summary':None,'events':[]},ensure_ascii=False,allow_nan=False).encode()
         elif urlsplit(self.path).path=='/bull-query':
             params=parse_qs(urlsplit(self.path).query)
             try:
