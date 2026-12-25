@@ -129,7 +129,7 @@ class API(BaseHTTPRequestHandler):
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/waves': data=waves.data()
-        elif self.path in ('/formation-v2','/st-paper','/paper-72h'):
+        elif self.path in ('/formation-v2','/st-paper','/paper-72h','/bull-bounce'):
             with performance_lock:
                 now=time.time()
                 cached=performance_cache.get(self.path)
@@ -137,7 +137,7 @@ class API(BaseHTTPRequestHandler):
                     data=cached[1]
                 else:
                     try:
-                        payload={'/formation-v2':performance.formation,'/st-paper':performance.st,'/paper-72h':performance.extended_paper}[self.path]()
+                        payload={'/formation-v2':performance.formation,'/st-paper':performance.st,'/paper-72h':performance.extended_paper,'/bull-bounce':performance.bull_bounce}[self.path]()
                         data=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
                         performance_cache[self.path]=(now+60,data)
                     except Exception as exc:

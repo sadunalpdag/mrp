@@ -264,3 +264,63 @@ def extended_paper():
             details.extend([r[:1]+r[2:] for r in rows if r[0]==source and r[4]==tf][:100])
     details.sort(key=lambda r:r[5],reverse=True)
     return dict(summaries=summaries,rows=details,total=len(rows),ts=int(time.time()))
+
+BOUNCE_CONTEXT=[f"{coin}_{tf}_{kind}" for coin in ("BTC","ETH") for tf in ("15m","1h") for kind in ("ST","STMA")]
+BOUNCE_KEYS=["id","symbol","signal_ms","detected_ms","legacy_status","gain_pct","rvol",
+             "entry_ms","entry","target","status","cursor_ms","tp_ms","mae_pct","last_price",
+             "invalid_entry","gap","context_new",*BOUNCE_CONTEXT,"h8","h24","h48","h72"]
+BOUNCE_HOURS=(8,24,48,72)
+BOUNCE_DIMENSIONS=("BTC_15m","BTC_1h","ETH_15m","ETH_1h")
+BOUNCE_REGIMES=("BUY/BUY","BUY/SELL","SELL/BUY","SELL/SELL","Bilinmiyor")
+
+def bounce_stat(rows):
+    entered=[r for r in rows if r["entry_ms"] is not None]
+    hit=sum(r["status"]=="TP" for r in entered)
+    mae=[r["mae_pct"] for r in entered if r["mae_pct"] is not None]
+    return dict(total=len(rows),entered=len(entered),tp=hit,open=len(entered)-hit,pending=len(rows)-len(entered),
+                gap=sum(r["gap"] for r in rows),rate=round(100*hit/len(entered),2) if entered else None,
+                mae_avg=round(sum(mae)/len(mae),3) if mae else None,mae_worst=min(mae) if mae else None,
+                horizons={str(h):dict(hit=sum(r[f"h{h}"]=="TP" for r in entered),
+                   n=sum(r[f"h{h}"] in ("TP","NO_TP") for r in entered)) for h in BOUNCE_HOURS})
+
+def bounce_projection(source,now):
+    rows=[];seen=set()
+    def ms(v):
+        try:return stamp(v)
+        except (ValueError,TypeError):return None
+    for values in source:
+        r=dict(zip(BOUNCE_KEYS,(values+[""]*len(BOUNCE_KEYS))[:len(BOUNCE_KEYS)]))
+        if not r["id"] or r["id"] in seen or not re.fullmatch(r"[^\W_]{1,30}USDT",r["symbol"]):continue
+        for k in ("signal_ms","detected_ms","entry_ms","cursor_ms","tp_ms"):r[k]=ms(r[k])
+        if r["signal_ms"] is None or r["signal_ms"]>now:continue
+        for k in ("gain_pct","rvol","entry","target","last_price"):
+            try:
+                v=float(str(r[k]).replace(",","."))
+                r[k]=v if 0<v<float("inf") else None
+            except (ValueError,TypeError):r[k]=None
+        r["mae_pct"]=signed_number(r["mae_pct"])
+        for k in ("invalid_entry","gap","context_new"):r[k]=str(r[k]).strip().lower()=="true"
+        if r["status"] not in ("WAITING","TRACKING","TP"):continue
+        if r["status"]=="TP" and not r["tp_ms"]:continue
+        for k in BOUNCE_CONTEXT:r[k]=r[k] if r[k] in ("BUY","SELL") else "?"
+        for h in BOUNCE_HOURS:
+            if r[f"h{h}"] not in ("TP","NO_TP","PENDING"):r[f"h{h}"]="PENDING"
+        d=datetime.fromtimestamp(r["signal_ms"]/1000,TR)
+        r.update(slot=d.hour//4,day="weekend" if d.weekday()>=5 else "weekday")
+        seen.add(r.pop("id"));rows.append(r)
+    rows.sort(key=lambda r:r["signal_ms"],reverse=True)
+    groups={}
+    for cohort in ("valid","invalid","all"):
+        for day in ("all","weekday","weekend"):
+            sub=[r for r in rows if (cohort=="all" or (r["invalid_entry"]==(cohort=="invalid"))) and (day=="all" or r["day"]==day)]
+            matrices={}
+            for dim in BOUNCE_DIMENSIONS:
+                def regime(r):
+                    p=r[dim+"_ST"]+"/"+r[dim+"_STMA"]
+                    return p if p in BOUNCE_REGIMES else "Bilinmiyor"
+                matrices[dim]=[[bounce_stat([r for r in sub if r["slot"]==slot and regime(r)==state]) for state in BOUNCE_REGIMES] for slot in range(6)]
+            groups[cohort+"/"+day]=dict(summary=bounce_stat(sub),slots=[bounce_stat([r for r in sub if r["slot"]==slot]) for slot in range(6)],matrices=matrices)
+    return dict(groups=groups,rows=rows[:500],total=len(rows),ts=now//1000)
+
+def bull_bounce():
+    return bounce_projection(read_sheet("Bull Bounce Takip","A1:AD",BOUNCE_KEYS),int(time.time()*1000))
