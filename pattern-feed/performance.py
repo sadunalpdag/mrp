@@ -49,8 +49,8 @@ def morning_rows(now):
         t=iso_ms(r[5])
         if t is None:continue
         st,ma=(r[20].split("/") if r[20] in ("BUY/BUY","BUY/SELL","SELL/BUY","SELL/SELL") else ("",""))
-        # Current legacy policy requires 1h confirmed, double BUY and direction Yukarı.
-        selected=RULES["morningEnabled"] and r[3]=="1h" and (st,ma)==("BUY","BUY") and r[21]=="Yukarı"
+        # Morning Star 1h confirmed: double BUY, Yukarı or Bekle.
+        selected=RULES["morningEnabled"] and r[3]=="1h" and (st,ma)==("BUY","BUY") and r[21] in ("Yukarı","Bekle")
         tp=iso_ms(r[11])
         outcome="TP" if r[10]=="YES" and tp is not None and t<=tp<=t+8*3600000 else "NO_TP" if r[9]=="DONE" and r[10]=="NO" else "PENDING"
         rr=["SANAL",r[0],r[1],r[2],r[3],t,"YES" if selected else "NO",part(t),st,ma,r[21],*r[28:33],outcome,"NOT_TRACKED","","","",r[6],r[7]]
