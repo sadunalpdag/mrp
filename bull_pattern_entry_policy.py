@@ -1,4 +1,4 @@
-"""Live formation sizing requires BTC spot 15m ST and ST MA both BUY and BOT_STATUS direction Yukarı."""
+"""Live legacy formations require BTC 15m double BUY; Morning Star 1H also permits Bekle."""
 import btc_virtual_direction as virtual
 import formation_filters_v2 as v2
 import time
@@ -102,9 +102,12 @@ def _btc_block(record):
         return "BTC_ST15_DIRECTION_MISSING"
     if decision["st"] != "BUY" or decision["ma"] != "BUY":
         return "BTC_ST15_DOUBLE_BUY_REQUIRED"
-    if decision["direction"] == "Bekle":
+    morning=(isinstance(record,dict) and record.get("strategy")==MORNING_STAR_STRATEGY
+             and record.get("pattern")=="Morning Star" and record.get("tf")=="1h"
+             and record.get("initial_status")=="confirmed")
+    if decision["direction"] == "Bekle" and not morning:
         return "BTC_ST15_BEKLE"
-    if decision["direction"] != "Yukarı":
+    if decision["direction"] not in (("Yukarı","Bekle") if morning else ("Yukarı",)):
         return "BTC_ST15_NOT_UP"
     if isinstance(record, dict) and record.get("btc_signal_bar", decision["close_ms"]) != decision["close_ms"]:
         return "BTC_ST15_SIGNAL_BAR_CHANGED"
