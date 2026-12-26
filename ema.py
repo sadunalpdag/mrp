@@ -16061,15 +16061,6 @@ def main():
         log("[BTC DIRECTION] optional hourly read-only observer initialized")
     except Exception as exc:
         log(f"[BTC DIRECTION START ERR] {type(exc).__name__}: {str(exc)[:160]}")
-    # BTC AI SCALP SHEETS: read-only Gemini paper research, no orders/Telegram.
-    # Isolated daemon is opt-in and errors never propagate into Crash/CB2.
-    if os.getenv("BTC_AI_SCALP_SHEETS_ENABLED", "0") == "1":
-        try:
-            from btc_ai_scalp_scheduler import start as _btc_ai_scalp_start
-            _btc_ai_scalp_start()
-            log("[BTC AI SCALP SHEETS] optional paper scheduler initialized")
-        except Exception as exc:
-            log(f"[BTC AI SCALP SHEETS START ERR] {type(exc).__name__}: {str(exc)[:160]}")
     # Daily profit high-water paper OBSERVER: only signed account/position GET
     # and public orderbook GET. No real buy/TP/cancel actions or trading locks.
     if os.getenv("DAILY_PROFIT_PAPER_ENABLED", "0") == "1":
@@ -16534,14 +16525,6 @@ if __name__=="__main__":
         _ew_threading.Thread(target=_archive_waves, daemon=True, name="elliott-archive").start()
     except Exception as _ew_error:
         print('EW_ARCHIVE disabled', type(_ew_error).__name__, flush=True)
-    # Independent paper-only study; never passes decisions into the broker.
-    if os.getenv("BTC_SCALP_V2_ENABLED","0")=="1":
-        try:
-            import threading as _scalp_v2_threading
-            from btc_ai_scalp_v2 import run as _scalp_v2_run
-            _scalp_v2_threading.Thread(target=_scalp_v2_run,daemon=True,name="btc-scalp-v2-paper").start()
-        except Exception as _scalp_v2_error:
-            print("BTC_SCALP_V2 disabled",type(_scalp_v2_error).__name__,flush=True)
     main()
 
                          
