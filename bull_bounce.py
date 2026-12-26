@@ -1,4 +1,4 @@
-"""Bull Bounce: isolated Binance USD-M momentum paper research; never orders."""
+"""Bull Bounce: paper research plus fresh live candidates through the shared entry policy."""
 import gzip
 import json
 import math
@@ -161,6 +161,7 @@ class CandleSocket:
         self.lock=threading.RLock()
         self.wanted=set()
         self.rows={}
+        self.openings={}
         self.ws=None
 
     def add(self, sym, rows):
@@ -174,18 +175,30 @@ class CandleSocket:
         with self.lock:
             return [b[:] for _,b in sorted(self.rows.get(sym,{}).items())]
 
+    def opening(self,sym):
+        with self.lock:
+            return self.openings.get(sym)
+
     def message(self,ws,msg):
         try:
             data=json.loads(msg)
             data=data.get("data",data)
             k=data.get("k",{})
             sym=data.get("s")
-            if k.get("i")!="5m" or k.get("x") is not True:
+            if k.get("i")!="5m":
                 return
             with self.lock:
                 if sym not in self.wanted or ws is not self.ws:
                     return
-            b=bar([k[x] for x in ("t","o","h","l","c","v","T")],STEP,int(time.time()*1000))
+            received=int(time.time()*1000)
+            if k.get("x") is not True:
+                t=int(k["t"]); price=float(k["o"])
+                if t%STEP==0 and 0<=received-t<=120000 and math.isfinite(price) and price>0:
+                    with self.lock:
+                        if sym in self.wanted and ws is self.ws:
+                            self.openings[sym]=(t,price,received)
+                return
+            b=bar([k[x] for x in ("t","o","h","l","c","v","T")],STEP,received)
             if b:
                 self.add(sym,[b])
         except (KeyError,ValueError,TypeError):
@@ -198,6 +211,7 @@ class CandleSocket:
                 return
             self.wanted=set(wanted)
             self.rows={s:r for s,r in self.rows.items() if s in wanted}
+            self.openings.clear()
             ws=self.ws
         if ws:
             ws.close()
@@ -242,6 +256,7 @@ class Observer:
         self.state=json.loads(self.file.read_text()) if self.file.exists() else {"records":{},"daily":{}}
         self.snapshot,self.market,self.log=snapshot,market,log
         self.socket=CandleSocket(log)
+        self.started_ms=int(time.time()*1000)
         self.next_rest=0
         self.next_select=0
         self.next_publish=0
@@ -297,7 +312,7 @@ class Observer:
         try: tab=book.worksheet("Bull Bounce")
         except gspread.WorksheetNotFound: tab=book.add_worksheet(title="Bull Bounce",rows=1500,cols=20)
         keys=["id","symbol","confirmation_ms","gain_pct","rvol","atr14","pullback_low","impulse_high",
-              "entry","target","status","return_pct","max_drawdown_pct","max_upside_pct","stop_touched","closed_ms"]
+              "entry","target","status","return_pct","max_drawdown_pct","max_upside_pct","stop_touched","closed_ms","live_dispatch"]
         rows=[keys]
         for rec in sorted(self.state["records"].values(),key=lambda r:r["confirmation_ms"],reverse=True)[:1000]:
             rows.append([datetime.fromtimestamp(rec[k]/1000,timezone.utc).isoformat()
@@ -325,6 +340,38 @@ class Observer:
                 if self.sheets():self.dirty=False
             except Exception as e:self.log("[BULL BOUNCE SHEETS ERR] "+type(e).__name__)
 
+    def offer_live(self,rec,now_ms):
+        """Only a newly detected pending record and its prospective live WS open."""
+        if rec.get("status")!="PENDING" or rec.get("live_dispatch") or rec.get("detected_ms",0)<self.started_ms:
+            return
+        planned=rec["next_ms"]
+        if now_ms<planned:
+            return
+        if now_ms-planned>120000:
+            rec["live_dispatch"]="EXPIRED"
+            self.save(); self.dirty=True
+            self.log("[BULL BOUNCE LIVE] %s EXPIRED_NO_FRESH_OPEN"%rec["symbol"])
+            return
+        event=self.socket.opening(rec["symbol"])
+        if not event or event[0]!=planned:
+            return
+        _, opening, observed=event
+        if observed>now_ms:
+            return
+        # Persist attempt before invoking shared queue. Never replay after restart.
+        rec["live_dispatch"]="ATTEMPTED"
+        self.save(); self.dirty=True
+        try:
+            import bull_pattern_entry_policy as entries
+            candidate=entries.bounce_candidate(rec,opening,observed)
+            accepted=entries.offer(candidate,now_ms/1000)
+            rec["live_dispatch"]="QUEUED" if accepted else "REJECTED"
+        except Exception as exc:
+            rec["live_dispatch"]="ERROR"
+            self.log("[BULL BOUNCE LIVE ERR] "+type(exc).__name__)
+        self.save()
+        self.log("[BULL BOUNCE LIVE] %s %s"%(rec["symbol"],rec["live_dispatch"]))
+
     def tick(self,now):
         ms=int(now*1000)
         tickers=self.snapshot(now)
@@ -339,6 +386,7 @@ class Observer:
         today=ms//DAY*DAY
         # Progress even if a symbol leaves the gain band. Only contiguous real Binance candles.
         for sym,r in active.items():
+            self.offer_live(r,ms)
             previous=r["status"]
             if progress(r,self.socket.read(sym),ms):
                 self.save();self.dirty=True
@@ -416,7 +464,7 @@ class Observer:
         except Exception as exc:self.log("[BULL BOUNCE FOLLOWUP ERR] "+type(exc).__name__)
         if now>=self.next_log:
             self.next_log=now+900
-            self.log("[BULL BOUNCE] candidates=%d active=%d records=%d | PAPER_ONLY"%
+            self.log("[BULL BOUNCE] candidates=%d active=%d records=%d | PAPER_WITH_LIVE_POLICY"%
                      (len(self.selected),len(active),len(records)))
 
     def loop(self):
@@ -428,5 +476,5 @@ class Observer:
     def start(self):
         threading.Thread(target=self.socket.loop,name="bull-bounce-ws",daemon=True).start()
         threading.Thread(target=self.loop,name="bull-bounce-paper",daemon=True).start()
-        self.log("[BULL BOUNCE] ACTIVE | paper-only | gain 10-20% | RVOL>=5 | TP 1% | shared paper REST budget")
+        self.log("[BULL BOUNCE] ACTIVE | paper + shared live policy | gain 10-20% | RVOL>=5 | TP 1% | shared paper REST budget")
         return self

@@ -1621,7 +1621,7 @@ class NightExecutor:
         symbol = record.get('symbol', 'UNKNOWN')
         # Crash-only gate; Bull formation entries are unaffected.
         if record.get('strategy') not in (
-                bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY,
+                bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY,
                 bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
             reason = crash_entry_gate(record, self.clock())
             if reason:
@@ -1666,7 +1666,7 @@ class NightExecutor:
         from crash_failure_shadow import entry_block_reason, position_fraction, SIZING_VERSION
         now = self.clock()
         sid, symbol = record.get('signal_id'), record.get('symbol')
-        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION)
+        is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION)
         is_st25 = record.get('strategy') == bull_entry.BYBIT25
         crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
@@ -1739,6 +1739,9 @@ class NightExecutor:
                 best_ask = D(str(quote.get('askPrice')))
                 if not best_ask.is_finite() or best_ask <= 0:
                     raise ValueError('BULL_QUOTE_INVALID')
+                if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY and best_ask <= D(str(record['pullback_low'])):
+                    self.entry_skip(symbol,'BULL_BOUNCE_SUPPORT_INVALIDATED')
+                    return
                 limit_price = rounded(best_ask, tick_size, True)
                 p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
                 p['bull_tp_tick_size'] = str(tick_size)
@@ -1832,7 +1835,7 @@ class NightExecutor:
                      risk_flag_count=risk_count, risk_position_fraction=float(fraction),
                      risk_configured_usdt=str(configured_usdt),
                      risk_target_usdt=str(target_usdt),
-                     risk_tp_pct=str(tp_pct), risk_tp_policy_version=('bybit_st25_tp_1pct' if is_st25 else 'morning_star_tp_1pct' if record.get('strategy') in (bull_entry.MORNING_STAR_STRATEGY,bull_entry.MORNING_STAR_15M_STRATEGY) else 'bull_flag_1h_tp_1pct' if record.get('strategy') == bull_entry.BULL_1H_STRATEGY else 'bull_flag_tp_1pct') if is_bull else 'risk_tier_tp_v2_four_flags',
+                     risk_tp_pct=str(tp_pct), risk_tp_policy_version=('bybit_st25_tp_1pct' if is_st25 else 'bull_bounce_tp_1pct' if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY else 'morning_star_tp_1pct' if record.get('strategy') in (bull_entry.MORNING_STAR_STRATEGY,bull_entry.MORNING_STAR_15M_STRATEGY) else 'bull_flag_1h_tp_1pct' if record.get('strategy') == bull_entry.BULL_1H_STRATEGY else 'bull_flag_tp_1pct') if is_bull else 'risk_tier_tp_v2_four_flags',
                      risk_effective_notional_usdt=str(D(p['quantity'])*D(p['price'])), **p)
         if not is_bull:
             order['initial_status'] = record.get('v2_status')
@@ -2044,7 +2047,7 @@ class NightExecutor:
                         order['entry_avg_price'] = str(avg)
                 except (ValueError, ArithmeticError, TypeError):
                     pass
-                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
+                if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
                         avg = D(str(entry.get('avgPrice')))

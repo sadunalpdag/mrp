@@ -1,6 +1,6 @@
-# Bull Bounce – paper only
+# Bull Bounce – paper and shared live entry
 Enabled by default on the existing MRP worker; set `BULL_BOUNCE_PAPER_ENABLED=0` to disable.
-No order/account APIs, no broker imports, no CoinBeacon calls.
+No direct order/account APIs, broker imports or CoinBeacon calls in the scanner. A fresh prospective 5m opening is offered once to the shared entry queue (full configured size, TP 1%, no BTC filter, no forced exit). Global capacity, profit-target protection and executor controls remain applicable. New signals only; no historical replay. Live entry is market execution and can differ from the paper opening; preflight rejects if the ask is at or below support. `live_dispatch` records queue outcome, not exchange fill.
 - Use the existing fresh all-market futures WS ticker and validated USDT-M perpetual metadata.
 - Rank 24h gain 10–20% by quote volume; at most 20 candidates and 10 concurrent pending/open simulations.
 - Independent Binance public 5m WS; aggregate contiguous closed 5m bars to 15m; no changes to Crash subscriptions.
@@ -12,7 +12,7 @@ No order/account APIs, no broker imports, no CoinBeacon calls.
 - Test: python -m unittest test_bull_bounce test_crash_paper_rest_priority test_crash_rest_budget -v
 
 ## Unlimited parallel follow-up (v2)
-- The original 8h detector, paper cap, signal filters and legacy sheet are unchanged. Each existing/new signal receives a separately persisted follow-up; a legacy invalid next opening is observed as a hypothetical entry, flagged separately. Never route an order.
+- The original 8h detector, paper cap, signal filters and legacy sheet are unchanged. Each existing/new signal receives a separately persisted follow-up; a legacy invalid next opening is observed as a hypothetical entry, flagged separately. The unlimited follow-up itself never routes an order.
 - After the prospective 5m open, maintain the minimum price excursion until the first +1% TP touch without timeout. The TP candle low is included conservatively (intrabar order unknown). Missing candles pause advancement; fair low-priority paginated history repair, one request per 90 seconds maximum, never treating missing data as failure. Delisted/no-data rows remain unresolved.
 - Legacy valid entries/TP reuse the previously observed cursor and MAE; old signals have unknown trend context. New signals use Binance spot closed BTC/ETH 15m and 1h bars at confirmation time, ST ATR10 x3 and STMA EMA100 +/- 0.5 ATR with the MRP trailing-band algorithm. Never substitute a current snapshot for an older signal.
 - Records publish to a separate "Bull Bounce Takip" worksheet and typed daily ZSTD Parquet snapshots under private R2 bull-bounce-followup/v2/YYYY/MM/DD/records.parquet; original JSON remains. Sheet has 8/24/48/72h outcomes plus unlimited TP status, MAE, and data-gap markers. Unlimited TP/given-entry ratio is a to-date statistic, not a final success rate. Horizon rates exclude unchecked windows.

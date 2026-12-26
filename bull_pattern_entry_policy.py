@@ -20,6 +20,8 @@ MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
 MORNING_STAR_15M_STRATEGY = "MORNING_STAR_15M_24H_V1"
 MORNING_STAR_15M_REAL_TRADING_ENABLED = 1
 MORNING_STAR_15M_TR = timezone(timedelta(hours=3))
+BULL_BOUNCE_STRATEGY = "BULL_BOUNCE_LIVE_V1"
+BULL_BOUNCE_REAL_TRADING_ENABLED = True
 FRESH_SECONDS = 120
 _SUBMITTER = None
 
@@ -30,6 +32,8 @@ def enabled():
 
 def strategy_enabled(record):
     strategy = record.get("strategy") if isinstance(record, dict) else None
+    if strategy == BULL_BOUNCE_STRATEGY:
+        return BULL_BOUNCE_REAL_TRADING_ENABLED is True
     if strategy == v2.VERSION:
         return v2.group(record.get("pattern")) in ("Bull", "Hammer")
     if strategy == BYBIT25:
@@ -151,7 +155,44 @@ def _btc_block(record):
     return None
 
 
+def bounce_candidate(rec, opening, observed_ms):
+    return {"strategy": BULL_BOUNCE_STRATEGY, "signal_id": "bullbounce:" + rec["id"],
+            "symbol": rec["symbol"], "pattern": "Bull Bounce", "tf": "15m",
+            "initial_status": "confirmed", "initial_position": None,
+            "created_at": rec["next_ms"]/1000, "open_ms": rec["next_ms"],
+            "observed_ms": observed_ms, "detected_ms": rec["detected_ms"],
+            "confirmation_ms": rec["confirmation_ms"], "setup_ms": rec["setup_ms"],
+            "opening": opening, "pullback_low": rec["pullback_low"],
+            "impulse_high": rec["impulse_high"], "gain_pct": rec["gain_pct"], "rvol": rec["rvol"]}
+
+
+def bounce_fraction(record, now):
+    from crash_policy import supported_symbol
+    if (not strategy_enabled(record) or record.get("pattern") != "Bull Bounce"
+            or record.get("tf") != "15m" or record.get("initial_status") != "confirmed"
+            or not supported_symbol(record.get("symbol"))):
+        return None
+    keys = ("open_ms","observed_ms","detected_ms","confirmation_ms","setup_ms")
+    if any(type(record.get(k)) is not int for k in keys):
+        return None
+    o, seen, detected, confirmed, setup = (record[k] for k in keys)
+    if (o != (detected//300000+1)*300000 or not setup < confirmed <= detected < o
+            or not 0 <= detected-confirmed <= 90000
+            or not o <= seen <= int(now*1000) or not 0 <= now-o/1000 <= FRESH_SECONDS
+            or record.get("created_at") != o/1000
+            or record.get("signal_id") != f"bullbounce:{record['symbol']}-{setup}"):
+        return None
+    opening, low, high, gain, rvol = (record.get(k) for k in ("opening","pullback_low","impulse_high","gain_pct","rvol"))
+    if any(type(x) not in (int,float) or not math.isfinite(x) for x in (opening,low,high,gain,rvol)):
+        return None
+    if not (0 < low < high and opening > low and 10 <= gain <= 20 and rvol >= 5):
+        return None
+    return Decimal("1")
+
+
 def fraction(record, now):
+    if isinstance(record,dict) and record.get("strategy")==BULL_BOUNCE_STRATEGY:
+        return bounce_fraction(record,now)
     # The executor calls this again immediately before broker.buy.
     if isinstance(record,dict) and record.get('strategy') == BYBIT25:
         tf = record.get('tf')
@@ -236,7 +277,7 @@ def offer(record, now):
     if not strategy_enabled(record):
         _offer_log(record, now, "REJECTED", "STRATEGY_DISABLED")
         return False
-    blocked = None if record.get("strategy") == v2.VERSION else _btc_block(record)
+    blocked = None if record.get("strategy") in (v2.VERSION, BULL_BOUNCE_STRATEGY) else _btc_block(record)
     if blocked:
         _offer_log(record, now, "REJECTED", blocked)
         return False
