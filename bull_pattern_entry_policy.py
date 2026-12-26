@@ -5,6 +5,7 @@ import time
 import math
 import re
 from decimal import Decimal
+from datetime import datetime, timezone, timedelta
 
 BYBIT25 = "BYBIT_ST25_15M_V1"
 BYBIT25_ENABLED = False
@@ -16,6 +17,9 @@ BULL_1H_REAL_TRADING_ENABLED = 0
 BULL_1H_STRATEGY = "BULL_FLAG_1H_FORMING_V1"
 MORNING_STAR_REAL_TRADING_ENABLED = 1
 MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
+MORNING_STAR_15M_STRATEGY = "MORNING_STAR_15M_24H_V1"
+MORNING_STAR_15M_REAL_TRADING_ENABLED = 1
+MORNING_STAR_15M_TR = timezone(timedelta(hours=3))
 FRESH_SECONDS = 120
 _SUBMITTER = None
 
@@ -33,6 +37,8 @@ def strategy_enabled(record):
     if strategy == BULL_1H_STRATEGY:
         return (type(BULL_1H_REAL_TRADING_ENABLED) is int
                 and BULL_1H_REAL_TRADING_ENABLED == 1)
+    if strategy == MORNING_STAR_15M_STRATEGY:
+        return MORNING_STAR_15M_REAL_TRADING_ENABLED == 1
     if strategy == MORNING_STAR_STRATEGY:
         return (type(MORNING_STAR_REAL_TRADING_ENABLED) is int
                 and MORNING_STAR_REAL_TRADING_ENABLED == 1)
@@ -44,7 +50,7 @@ def any_enabled():
 
 
 def morning_candidate(ident, symbol, tf, name, observed_at, anchor_at):
-    return {"strategy": MORNING_STAR_STRATEGY, "signal_id": "morning:" + ident,
+    return {"strategy": MORNING_STAR_15M_STRATEGY if tf=="15m" else MORNING_STAR_STRATEGY, "signal_id": "morning:" + ident,
             "symbol": symbol, "pattern": name, "tf": tf,
             "initial_status": "confirmed", "initial_position": None,
             "created_at": observed_at, "anchor_at": anchor_at}
@@ -64,6 +70,27 @@ def morning_fraction(record, now):
            for x in (now, observed, anchor)):
         return None
     if not 0 <= now - observed <= FRESH_SECONDS or not 0 <= observed - anchor <= 4500:
+        return None
+    return Decimal("1")
+
+
+def morning15_fraction(record, now):
+    # 24h historical TP cohort, not a timed forced exit or delayed order.
+    if (record.get("pattern")!="Morning Star" or record.get("tf")!="15m"
+            or record.get("initial_status")!="confirmed"
+            or not re.fullmatch(r"morning:[0-9a-f]{24}",str(record.get("signal_id")))):
+        return None
+    from crash_policy import supported_symbol
+    if not supported_symbol(record.get("symbol")):
+        return None
+    observed,anchor=record.get("created_at"),record.get("anchor_at")
+    if any(type(t) not in (int,float) or not math.isfinite(t) for t in (now,observed,anchor)):
+        return None
+    if not 0<=now-observed<=FRESH_SECONDS or not 0<=observed-anchor<=1200:
+        return None
+    if not all(16<=datetime.fromtimestamp(t,MORNING_STAR_15M_TR).hour<20 for t in (observed,now)):
+        return None
+    if record.get("btc_signal_bar")!=int(observed//900)*900000:
         return None
     return Decimal("1")
 
@@ -100,6 +127,14 @@ def _btc_block(record):
     decision = virtual.at(now_ms)
     if not decision:
         return "BTC_ST15_DIRECTION_MISSING"
+    if isinstance(record,dict) and record.get("strategy")==MORNING_STAR_15M_STRATEGY:
+        if decision.get("direction")!="Bekle" or (decision.get("st"),decision.get("ma")) not in (("BUY","BUY"),("SELL","SELL")):
+            return "MORNING15_BTC_RULE"
+        if record.get("btc_signal_bar")!=decision.get("close_ms"):
+            return "BTC_ST15_SIGNAL_BAR_CHANGED"
+        if morning15_fraction(record,now_ms/1000) is None:
+            return "MORNING15_TIME_OR_FRESHNESS"
+        return None
     morning=(isinstance(record,dict) and record.get("strategy")==MORNING_STAR_STRATEGY
              and record.get("pattern")=="Morning Star" and record.get("tf")=="1h"
              and record.get("initial_status")=="confirmed")
@@ -142,6 +177,8 @@ def fraction(record, now):
 def _formation_fraction(record, now):
     if isinstance(record, dict) and record.get("strategy") == BULL_1H_STRATEGY:
         return hourly_fraction(record, now)
+    if isinstance(record,dict) and record.get("strategy")==MORNING_STAR_15M_STRATEGY:
+        return morning15_fraction(record,now)
     if isinstance(record, dict) and record.get("strategy") == MORNING_STAR_STRATEGY:
         return morning_fraction(record, now)
     if not isinstance(record, dict) or record.get("strategy") != STRATEGY:

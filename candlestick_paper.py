@@ -397,7 +397,7 @@ def step():
                             entries.offer(filters.candidate(ident,symbol,name,tf,"confirmed",None,now/1000,decision,eth_meta,anchor/1000), time.time())
                         except Exception as exc:
                             LOG.warning("Hammer candidate skipped: %s",type(exc).__name__)
-                    if tf == "1h" and name == "Morning Star":
+                    if tf in ("1h","15m") and name == "Morning Star":
                         try:
                             import bull_pattern_entry_policy as entries
                             candidate = entries.morning_candidate(

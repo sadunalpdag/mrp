@@ -17,6 +17,7 @@ HEADERS = ["ID", "Coin", "Pattern", "TF", "Actual fill UTC ms", "External close 
            "Entry", "Target", "8h market TP", "24h market TP"]
 WINDOW = 21 * 86400000
 LEGACY = {"MORNING_STAR_1H_V1": ("Morning Star", "1h"),
+          "MORNING_STAR_15M_24H_V1": ("Morning Star", "15m"),
           "BULL_FLAG_15M_V1": ("Bull Flag (eski)", "15m"),
           "BULL_FLAG_1H_FORMING_V1": ("Bull Flag (eski)", "1h")}
 
