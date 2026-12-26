@@ -233,9 +233,7 @@ def _result(db, rec, now):
                 "TP after entry assessed with Binance Futures closed 15m bars; first TP timestamp is candle close proxy",
                 rec["id"]))
     db.commit()
-    _notify(f"📊 CANDLESTICK 8H SANAL SONUÇ\n{rec['symbol']} {rec['pattern']} {rec['tf']}\n"
-            f"TP %1: {'EVET' if first_tp else 'HAYIR'} | 8h getiri: {(last / entry - 1)*100:+.2f}%\n"
-            f"En yüksek: {(hi / entry - 1)*100:+.2f}% | En düşük: {(lo / entry - 1)*100:+.2f}%")
+    # Paper entry/8h results remain recorded; Telegram notification disabled.
     return True
 
 
@@ -406,9 +404,7 @@ def step():
                             entries.offer(candidate, time.time())
                         except Exception as exc:
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
-                    _notify(f"🟢 CANDLESTICK SANAL LONG\n{symbol} | {name} | {tf}\n"
-                            f"Giriş: {entry:.9g} | TP %1: {entry*1.01:.9g}\n"
-                            f"8 saat takip | Aktif coin: {len(active)}")
+                    # Paper entry/8h results remain recorded; Telegram notification disabled.
             except cb_scan.QuotaDeferred as exc:
                 print("[CANDLESTICK QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
                 break
