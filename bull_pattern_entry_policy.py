@@ -1,4 +1,4 @@
-"""Live legacy formations require BTC 15m double BUY; Morning Star 1H also permits Bekle."""
+"""Legacy formations require BTC 15m double BUY; Morning Star 1H also permits BUY/BUY or SELL/BUY with Bekle."""
 import btc_virtual_direction as virtual
 import formation_filters_v2 as v2
 import time
@@ -100,11 +100,13 @@ def _btc_block(record):
     decision = virtual.at(now_ms)
     if not decision:
         return "BTC_ST15_DIRECTION_MISSING"
-    if decision["st"] != "BUY" or decision["ma"] != "BUY":
-        return "BTC_ST15_DOUBLE_BUY_REQUIRED"
     morning=(isinstance(record,dict) and record.get("strategy")==MORNING_STAR_STRATEGY
              and record.get("pattern")=="Morning Star" and record.get("tf")=="1h"
              and record.get("initial_status")=="confirmed")
+    morning_sell_buy_wait=(morning and decision["st"]=="SELL" and
+                           decision["ma"]=="BUY" and decision["direction"]=="Bekle")
+    if (decision["st"] != "BUY" or decision["ma"] != "BUY") and not morning_sell_buy_wait:
+        return "BTC_ST15_DOUBLE_BUY_REQUIRED"
     if decision["direction"] == "Bekle" and not morning:
         return "BTC_ST15_BEKLE"
     if decision["direction"] not in (("Yukarı","Bekle") if morning else ("Yukarı",)):
