@@ -1,1 +1,737 @@
-{"source":"51a9ea05842c7ed3538735b03013d41eb7f9b833","timezone":"Europe/Istanbul","rules":[{"pattern":"bull-flag","state":"BUY/BUY","slot":2,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":29,"n":31}},{"pattern":"bull-pennant","state":"BUY/BUY","slot":2,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":19,"n":25}},{"pattern":"bull-pennant","state":"BUY/BUY","slot":4,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":9,"n":10}},{"pattern":"bull-flag","state":"BUY/BUY","slot":5,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":47,"n":60}},{"pattern":"bull-pennant","state":"BUY/BUY","slot":5,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":10,"n":13}},{"pattern":"bull-flag","state":"BUY/SELL","slot":1,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":1,"n":1}},{"pattern":"bull-flag","state":"BUY/SELL","slot":4,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":2,"n":2}},{"pattern":"bull-pennant","state":"SELL/BUY","slot":0,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":4,"n":5}},{"pattern":"bull-pennant","state":"SELL/BUY","slot":1,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":4,"n":5}},{"pattern":"bull-flag","state":"SELL/BUY","slot":2,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":17,"n":19}},{"pattern":"bull-pennant","state":"SELL/BUY","slot":2,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":17,"n":18}},{"pattern":"bull-flag","state":"SELL/BUY","slot":3,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":6,"n":7}},{"pattern":"bull-pennant","state":"SELL/BUY","slot":3,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":5,"n":5}},{"pattern":"bull-pennant","state":"SELL/BUY","slot":5,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":10,"n":13}},{"pattern":"bull-pennant","state":"SELL/SELL","slot":0,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":5,"n":5}},{"pattern":"bull-flag","state":"SELL/SELL","slot":1,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":6,"n":6}},{"pattern":"bull-pennant","state":"SELL/SELL","slot":1,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":1,"n":1}},{"pattern":"bull-flag","state":"SELL/SELL","slot":3,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":14,"n":17}},{"pattern":"bull-flag","state":"SELL/SELL","slot":4,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":7,"n":8}},{"pattern":"bull-pennant","state":"SELL/SELL","slot":4,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":4,"n":4}},{"pattern":"bull-flag","state":"SELL/SELL","slot":5,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":8,"n":10}},{"pattern":"bull-pennant","state":"SELL/SELL","slot":5,"tf":"all","direction":"any","condition":"NEAR 0,60–1 / FORMING 0–0,80","historical8h":{"hit":3,"n":3}},{"pattern":"Hammer","state":"BUY/BUY","slot":0,"tf":"15m","direction":"Yukarı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":0,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":0,"tf":"4h","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":2,"tf":"15m","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":2,"tf":"1h","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":2,"tf":"4h","direction":"Yukarı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":4,"tf":"15m","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":4,"tf":"1h","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/BUY","slot":4,"tf":"4h","direction":"Yukarı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/SELL","slot":0,"tf":"15m","direction":"Aşağı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"BUY/SELL","slot":0,"tf":"4h","direction":"Aşağı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":0,"tf":"15m","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":0,"tf":"1d","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":0,"tf":"1h","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":2,"tf":"1d","direction":"Bekle","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":2,"tf":"1h","direction":"Aşağı","condition":"Onaylı mum"},{"pattern":"Hammer","state":"SELL/SELL","slot":2,"tf":"4h","direction":"Aşağı","condition":"Onaylı mum"},{"pattern":"Morning Star","state":"BUY/BUY","slot":0,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"},{"pattern":"Morning Star","state":"BUY/BUY","slot":1,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"},{"pattern":"Morning Star","state":"BUY/BUY","slot":2,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"},{"pattern":"Morning Star","state":"BUY/BUY","slot":3,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"},{"pattern":"Morning Star","state":"BUY/BUY","slot":4,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"},{"pattern":"Morning Star","state":"BUY/BUY","slot":5,"tf":"1h","direction":"Yukarı","condition":"Onaylı mum · mevcut 1s kuralı"}],"morningEnabled":true,"morningResearch":[{"pattern":"Morning Star","state":"BUY/BUY","slot":4,"tf":"4h","direction":"Bekle","old":{"hit":6,"n":6,"days":2,"parts":{"weekday":[6,6],"weekend":[0,0]}}},{"pattern":"Morning Star","state":"BUY/BUY","slot":2,"tf":"1d","direction":"Yukarı","old":{"hit":5,"n":5,"days":2,"parts":{"weekday":[3,3],"weekend":[2,2]}}},{"pattern":"Morning Star","state":"SELL/SELL","slot":0,"tf":"1d","direction":"Bekle","old":{"hit":9,"n":10,"days":1,"parts":{"weekday":[9,10],"weekend":[0,0]}}},{"pattern":"Morning Star","state":"BUY/SELL","slot":0,"tf":"4h","direction":"Aşağı","old":{"hit":15,"n":17,"days":1,"parts":{"weekday":[15,17],"weekend":[0,0]}}},{"pattern":"Morning Star","state":"BUY/SELL","slot":0,"tf":"1d","direction":"Aşağı","old":{"hit":7,"n":8,"days":1,"parts":{"weekday":[7,8],"weekend":[0,0]}}},{"pattern":"Morning Star","state":"SELL/SELL","slot":4,"tf":"15m","direction":"Bekle","old":{"hit":18,"n":22,"days":4,"parts":{"weekday":[18,21],"weekend":[0,1]}}},{"pattern":"Morning Star","state":"SELL/SELL","slot":2,"tf":"15m","direction":"Aşağı","old":{"hit":9,"n":11,"days":5,"parts":{"weekday":[9,11],"weekend":[0,0]}}}],"researchStart":"2026-12-25T06:55:00Z","nearMinPosition":0.6,"bullCalibration":{"target":85,"horizonHours":8,"hit":228,"n":268,"rate":85.07,"previousHit":119,"previousN":139,"newGroupMinSamples":5,"asOf":"2026-12-25T19:30:00Z","method":"pooled historical +1% TP; not per-rule or future rate"}}
+{
+  "source": "ef0243b2144f014e54f4b8ebe4cf78b7e0d083d4",
+  "timezone": "Europe/Istanbul",
+  "rules": [
+    {
+      "pattern": "bull-flag",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 29,
+        "n": 31
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 19,
+        "n": 25
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 9,
+        "n": 10
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "BUY/BUY",
+      "slot": 5,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 47,
+        "n": 60
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "BUY/BUY",
+      "slot": 5,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 10,
+        "n": 13
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "BUY/SELL",
+      "slot": 1,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 1,
+        "n": 1
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "BUY/SELL",
+      "slot": 4,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 2,
+        "n": 2
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/BUY",
+      "slot": 0,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 4,
+        "n": 5
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/BUY",
+      "slot": 1,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 4,
+        "n": 5
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/BUY",
+      "slot": 2,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 17,
+        "n": 19
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/BUY",
+      "slot": 2,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 17,
+        "n": 18
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/BUY",
+      "slot": 3,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 6,
+        "n": 7
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/BUY",
+      "slot": 3,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 5,
+        "n": 5
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/BUY",
+      "slot": 5,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 10,
+        "n": 13
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/SELL",
+      "slot": 0,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 5,
+        "n": 5
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/SELL",
+      "slot": 1,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 6,
+        "n": 6
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/SELL",
+      "slot": 1,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 1,
+        "n": 1
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/SELL",
+      "slot": 3,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 14,
+        "n": 17
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/SELL",
+      "slot": 4,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 7,
+        "n": 8
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/SELL",
+      "slot": 4,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 4,
+        "n": 4
+      }
+    },
+    {
+      "pattern": "bull-flag",
+      "state": "SELL/SELL",
+      "slot": 5,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 8,
+        "n": 10
+      }
+    },
+    {
+      "pattern": "bull-pennant",
+      "state": "SELL/SELL",
+      "slot": 5,
+      "tf": "all",
+      "direction": "any",
+      "condition": "NEAR 0,60–1 / FORMING 0–0,80",
+      "historical8h": {
+        "hit": 3,
+        "n": 3
+      }
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 0,
+      "tf": "15m",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 0,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 0,
+      "tf": "4h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "15m",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "4h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "15m",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "4h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/SELL",
+      "slot": 0,
+      "tf": "15m",
+      "direction": "Aşağı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "BUY/SELL",
+      "slot": 0,
+      "tf": "4h",
+      "direction": "Aşağı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 0,
+      "tf": "15m",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 0,
+      "tf": "1d",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 0,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 2,
+      "tf": "1d",
+      "direction": "Bekle",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 2,
+      "tf": "1h",
+      "direction": "Aşağı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Hammer",
+      "state": "SELL/SELL",
+      "slot": 2,
+      "tf": "4h",
+      "direction": "Aşağı",
+      "condition": "Onaylı mum"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 0,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 0,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 0,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 1,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 1,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 1,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 2,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 3,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 3,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 3,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 4,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 5,
+      "tf": "1h",
+      "direction": "Yukarı",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 5,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/BUY",
+      "slot": 5,
+      "tf": "1h",
+      "direction": "Bekle",
+      "condition": "Onaylı mum · mevcut 1s kuralı"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "15m",
+      "direction": "Bekle",
+      "condition": "Onaylı yeni mum · 16–20 TSİ · tam tutar"
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/SELL",
+      "slot": 4,
+      "tf": "15m",
+      "direction": "Bekle",
+      "condition": "Onaylı yeni mum · 16–20 TSİ · tam tutar"
+    }
+  ],
+  "morningEnabled": true,
+  "morningResearch": [
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 4,
+      "tf": "4h",
+      "direction": "Bekle",
+      "old": {
+        "hit": 6,
+        "n": 6,
+        "days": 2,
+        "parts": {
+          "weekday": [
+            6,
+            6
+          ],
+          "weekend": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/BUY",
+      "slot": 2,
+      "tf": "1d",
+      "direction": "Yukarı",
+      "old": {
+        "hit": 5,
+        "n": 5,
+        "days": 2,
+        "parts": {
+          "weekday": [
+            3,
+            3
+          ],
+          "weekend": [
+            2,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/SELL",
+      "slot": 0,
+      "tf": "1d",
+      "direction": "Bekle",
+      "old": {
+        "hit": 9,
+        "n": 10,
+        "days": 1,
+        "parts": {
+          "weekday": [
+            9,
+            10
+          ],
+          "weekend": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/SELL",
+      "slot": 0,
+      "tf": "4h",
+      "direction": "Aşağı",
+      "old": {
+        "hit": 15,
+        "n": 17,
+        "days": 1,
+        "parts": {
+          "weekday": [
+            15,
+            17
+          ],
+          "weekend": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "BUY/SELL",
+      "slot": 0,
+      "tf": "1d",
+      "direction": "Aşağı",
+      "old": {
+        "hit": 7,
+        "n": 8,
+        "days": 1,
+        "parts": {
+          "weekday": [
+            7,
+            8
+          ],
+          "weekend": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/SELL",
+      "slot": 4,
+      "tf": "15m",
+      "direction": "Bekle",
+      "old": {
+        "hit": 18,
+        "n": 22,
+        "days": 4,
+        "parts": {
+          "weekday": [
+            18,
+            21
+          ],
+          "weekend": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "pattern": "Morning Star",
+      "state": "SELL/SELL",
+      "slot": 2,
+      "tf": "15m",
+      "direction": "Aşağı",
+      "old": {
+        "hit": 9,
+        "n": 11,
+        "days": 5,
+        "parts": {
+          "weekday": [
+            9,
+            11
+          ],
+          "weekend": [
+            0,
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "researchStart": "2026-12-25T06:55:00Z",
+  "nearMinPosition": 0.6,
+  "bullCalibration": {
+    "target": 85,
+    "horizonHours": 8,
+    "hit": 228,
+    "n": 268,
+    "rate": 85.07,
+    "previousHit": 119,
+    "previousN": 139,
+    "newGroupMinSamples": 5,
+    "asOf": "2026-12-25T19:30:00Z",
+    "method": "pooled historical +1% TP; not per-rule or future rate"
+  }
+}
