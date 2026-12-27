@@ -4,6 +4,7 @@ No API calls at import. Disabled unless explicitly configured by the operator.
 """
 import hashlib
 import math
+import re
 from decimal import Decimal as D
 from crash_night import BrokerError, error_details, rounded
 from crash_policy import supported_symbol
@@ -193,6 +194,101 @@ class ManualTPGuard:
             if self.e.clock() < getattr(self.b, 'cooldown_until', 0):
                 break
 
+    @staticmethod
+    def owned_open_tp(orders, symbol, record, position_side):
+        """One proven bot-owned, untouched GTX SELL only; never amend a manual/foreign TP."""
+        cid = record.get('client_id', '')
+        if not re.fullmatch(r'cbm[0-9a-f]{26}', cid):
+            return None
+        closing = [o for o in orders if o.get('symbol') == symbol
+                   and o.get('positionSide', 'BOTH') == position_side
+                   and (o.get('side') == 'SELL' or truth(o.get('closePosition')) or truth(o.get('reduceOnly')))]
+        if len(closing) != 1:
+            return None
+        o = closing[0]
+        if (o.get('clientOrderId') != cid or o.get('side') != 'SELL'
+                or o.get('type') != 'LIMIT' or o.get('timeInForce') != 'GTX'
+                or o.get('status') != 'NEW' or truth(o.get('closePosition'))
+                or (position_side == 'BOTH' and not truth(o.get('reduceOnly')))
+                or o.get('executedQty') is None or D(o['executedQty']) != 0
+                or D(o['origQty']) != D(record['qty'])
+                or D(o['price']) != D(record['tp'])):
+            return None
+        return o
+
+    def verify_amendment(self, symbol, r):
+        """Uncertain writes are query-only, across restarts. Never send another TP."""
+        intent = r['amend_pending']
+        o = self.b.order(symbol, r['client_id'])
+        valid = (o.get('symbol') == symbol and o.get('clientOrderId') == r['client_id']
+                 and o.get('type') == 'LIMIT' and o.get('side') == 'SELL'
+                 and o.get('positionSide', 'BOTH') == r.get('position_side', 'BOTH')
+                 and o.get('timeInForce') == 'GTX' and not truth(o.get('closePosition'))
+                 and (r.get('position_side', 'BOTH') == 'LONG' or truth(o.get('reduceOnly')))
+                 and D(o['origQty']) == D(intent['qty']) and D(o['price']) == D(intent['tp'])
+                 and o.get('status') in ('NEW', 'PARTIALLY_FILLED', 'FILLED'))
+        if not valid:
+            self.warn(symbol, 'TP_AMEND_UNCONFIRMED',
+                      'TP güncellemesi doğrulanamadı; yeni emir ya da kör tekrar gönderilmedi.', r)
+            return
+        r.update(entry=intent['entry'], qty=intent['qty'], tp=intent['tp'],
+                 fingerprint=intent['fingerprint'], phase='PROTECTED')
+        r.pop('amend_pending', None)
+        self.e.save()
+        self.e.log(f'[MANUAL TP AMENDED] {symbol}; quantity={r["qty"]}; price={r["tp"]}; status={o["status"]}')
+        self.e.alert(f'✅ TP MİKTARI GÜNCELLENDİ | {symbol} | LONG\nGiriş: {r["entry"]} | Miktar: {r["qty"]} | TP: {r["tp"]}\nAynı LIMIT emri doğrulandı; ikinci emir yok.',
+                     blocks_entries=False)
+
+    def amend_partial(self, p, orders, r, fingerprint):
+        symbol = p['symbol']
+        side = p.get('positionSide', 'BOTH')
+        entry, qty = D(p['entryPrice']), D(p['positionAmt'])
+        if (not r or r.get('phase') != 'PROTECTED' or r.get('absent')
+                or r.get('position_side', 'BOTH') != side or qty <= D(r['qty'])
+                or r.get('last_amend_fingerprint') == fingerprint):
+            return False
+        if not self.owned_open_tp(orders, symbol, r, side):
+            return False
+        if symbol in self.e.profit_lock.closing_symbols():
+            return False
+        info = getattr(self.b, 'protected_info', self.b.info)(symbol)
+        qty_text, target = repair_plan(p, info)
+        # Re-read position and all closing orders; no stale amend or cancel/replace.
+        latest = next((x for x in self.b.positions() if x['symbol'] == symbol
+                       and x.get('positionSide', 'BOTH') == side and D(x['positionAmt']) > 0), None)
+        if latest is None or D(latest['entryPrice']) != entry or D(latest['positionAmt']) != qty:
+            return False
+        if not self.owned_open_tp(self.b.closing_orders(symbol), symbol, r, side):
+            return False
+        # Avoid GTX cancellation if target is already reached. Price may still
+        # move between this check and the exchange; verify the result explicitly.
+        if self.b.best_bid(symbol) >= D(target) or symbol in self.e.profit_lock.closing_symbols():
+            return False
+        r['amend_pending'] = dict(entry=str(entry), qty=qty_text, tp=target, fingerprint=fingerprint)
+        r['last_amend_fingerprint'] = fingerprint
+        self.e.save()
+        self.e.log(f'[MANUAL TP AMEND] {symbol}; qty={r["qty"]}->{qty_text}; tp={r["tp"]}->{target}')
+        try:
+            self.b.amend_repair_tp(symbol, qty_text, target, r['client_id'], position_side=side)
+        except BrokerError as error:
+            if error.not_sent:
+                # A local deferral never reached the exchange.
+                r.pop('amend_pending', None)
+                r.pop('last_amend_fingerprint', None)
+                self.e.save()
+                raise
+            if not error.uncertain:
+                # Definitive rejection: never automatically retry this fingerprint.
+                r.pop('amend_pending', None)
+                self.e.save()
+                self.fail(symbol, error, r)
+                return True
+            # A request might have reached Binance; verify only.
+        except Exception:
+            pass
+        self.verify_amendment(symbol, r)
+        return True
+
     def inspect(self, p):
         symbol = p['symbol']
         position_side = p.get('positionSide', 'BOTH')
@@ -201,6 +297,9 @@ class ManualTPGuard:
         entry, qty = D(p['entryPrice']), D(p['positionAmt'])
         r = self.state.get(symbol)
         fingerprint = str(entry.normalize())+':'+str(qty.normalize())
+        if r and r.get('amend_pending'):
+            self.verify_amendment(symbol, r)
+            return
         if r and r['phase'] == 'UNKNOWN':
             self.verify(symbol, r)
             return
@@ -209,6 +308,8 @@ class ManualTPGuard:
         if coverage == 'full':
             return
         if coverage == 'partial':
+            if self.amend_partial(p, orders, r, fingerprint):
+                return
             raise ValueError('PARTIAL_TP')
         if coverage == 'conflict':
             raise ValueError('ORDER_CONFLICT')
