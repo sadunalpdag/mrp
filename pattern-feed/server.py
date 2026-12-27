@@ -246,11 +246,42 @@ def read_liquidation():
         raise ValueError("incomplete")
     return dict(rows=out,updated=max(r["asof"] for r in out),source="Bybit USDT perpetual",status="ok")
 
+
+liq_map_lock=threading.Lock()
+liq_map_cache=None
+liq_map_until=0
+def read_liquidation_map():
+    args=urlencode(dict(tqx='out:json',sheet='Liquidation Map V1',range='A1:C3',headers='1'))
+    url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
+    with urlopen(url,timeout=12) as response:
+        raw=response.read(120001).decode('utf-8')
+    if len(raw)>120000: raise ValueError("oversize")
+    prefix='google.visualization.Query.setResponse('
+    if prefix not in raw: raise ValueError("missing response")
+    obj=json.loads(raw[raw.index(prefix)+len(prefix):raw.rindex(')')])
+    if obj.get('status')!='ok': raise ValueError("sheet unavailable")
+    tab=obj['table']
+    if [c.get('label') for c in tab['cols']]!=['pair','asof','payload']: raise ValueError("header")
+    pairs={}
+    for row in tab['rows']:
+        pair,asof,payload=[c.get('v') if c else None for c in row['c']]
+        if pair not in ('BTCUSDT','ETHUSDT') or pair in pairs or not isinstance(asof,(int,float)):
+            raise ValueError("pair")
+        item=json.loads(payload)
+        if {m['minutes'] for m in item['maps']}!={15,60,240,1440} or len(item['maps'])!=4:
+            raise ValueError("windows")
+        if any(len(m['levels'])>12 or not 0<=m['covered']<=m['recorded']<=m['minutes'] for m in item['maps']):
+            raise ValueError("coverage")
+        if len(item['reversals'])>5: raise ValueError("reversals")
+        pairs[pair]=dict(item,asof=asof)
+    if set(pairs)!={'BTCUSDT','ETHUSDT'}: raise ValueError("incomplete")
+    return dict(status='ok',pairs=pairs,updated=min(p['asof'] for p in pairs.values()))
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
         global closed_cache,closed_until,predict_cache,predict_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
-        global liq_cache,liq_until
+        global liq_cache,liq_until,liq_map_cache,liq_map_until
         if self.path=='/health': data=b'{}'
         elif self.path=='/liquidation':
             with liq_lock:
@@ -263,6 +294,17 @@ class API(BaseHTTPRequestHandler):
                         liq_until=time.time()+30
                         if liq_cache: liq_cache=dict(liq_cache,status='stale')
                 data=json.dumps(liq_cache or {'status':'waiting','rows':[]},allow_nan=False).encode()
+        elif self.path=='/liquidation-map':
+            with liq_map_lock:
+                if time.time()>=liq_map_until:
+                    try:
+                        liq_map_cache=read_liquidation_map()
+                        liq_map_until=time.time()+150
+                    except Exception as err:
+                        print('LIQ_V1_MAP_API',type(err).__name__,flush=True)
+                        liq_map_until=time.time()+30
+                        if liq_map_cache: liq_map_cache=dict(liq_map_cache,status='stale')
+                data=json.dumps(liq_map_cache or {'status':'waiting','pairs':{}},allow_nan=False).encode()
         elif self.path=='/waves': data=waves.data()
         elif self.path=='/elliott-stocks': data=elliott_stocks.data()
         elif self.path=='/ai-predict':
