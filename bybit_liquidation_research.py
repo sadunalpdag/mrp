@@ -6,6 +6,11 @@ from pathlib import Path
 PAIRS = ("BTCUSDT", "ETHUSDT")
 WINDOWS = (5, 15, 60, 240, 1440)
 HORIZONS = (15, 60, 240, 480, 1440)
+BAND_STEPS = {"BTCUSDT": 50, "ETHUSDT": 5}
+MAP_WINDOWS = (15, 60, 240, 1440)
+MAP_SHEET = "Liquidation Map V1"
+MAP_HEADER = ["pair", "asof", "payload"]
+TURN_MIN_PCT = 0.15
 TOPICS = [f"{t}.{p}" for p in PAIRS for t in ("allLiquidation", "tickers")]
 URL = "wss://stream.bybit.com/v5/public/linear"
 SHEET = "Liquidation V1"
@@ -46,7 +51,7 @@ class Capture:
         return self.buckets.setdefault((minute, pair), dict(
             minute=minute, pair=pair, long_usdt_est=0., short_usdt_est=0.,
             long_count=0, short_count=0, mark=None, open=None, high=None, low=None,
-            oi=None, funding_pct=None, ticks=0, generation=self.generation,
+            oi=None, funding_pct=None, ticks=0, bands={}, generation=self.generation,
             eligible=self.ready_since is not None and self.ready_since <= minute))
 
     def receive(self, raw, now=None):
@@ -82,6 +87,12 @@ class Capture:
                     if side and size and price and size > 0 and price > 0:
                         b[side+"_usdt_est"] += size*price  # bankruptcy-price notional proxy
                         b[side+"_count"] += 1
+                        step = BAND_STEPS[pair]
+                        band = str(int(price//step)*step)
+                        values = b["bands"].setdefault(band, [0., 0., 0, 0])
+                        j = 0 if side=="long" else 1
+                        values[j] += size*price
+                        values[j+2] += 1
             else:
                 data = msg.get("data") or {}
                 if not isinstance(data, dict):
@@ -270,6 +281,83 @@ def publish(db, end, book):
     print("LIQ_V1_PANEL",end,flush=True)
 
 
+
+def price_map(rows, pair, minutes):
+    totals={}
+    recorded=0
+    covered=0
+    for row in rows:
+        if "bands" not in row:  # pre-upgrade data cannot supply price levels
+            continue
+        recorded+=1
+        covered+=bool(row["complete"])
+        for lo,values in row["bands"].items():
+            bucket=totals.setdefault(int(lo),[0.,0.,0,0])
+            for i,v in enumerate(values): bucket[i]+=v
+    step=BAND_STEPS[pair]
+    top=sorted(totals.items(),key=lambda item: (-(item[1][0]+item[1][1]),item[0]))[:12]
+    return dict(minutes=minutes,covered=covered,recorded=recorded,
+                total_levels=len(totals),step=step,
+                levels=[dict(lo=lo,hi=lo+step,long=round(v[0],2),short=round(v[1],2),
+                             long_count=v[2],short_count=v[3]) for lo,v in sorted(top,reverse=True)])
+
+
+def reversal(rows, pair, anchor):
+    # 15 full minutes before and after; compare closes at boundaries.
+    past=[rows.get(t) for t in range(anchor-900,anchor,60)]
+    future=[rows.get(t) for t in range(anchor,anchor+900,60)]
+    if not all(r and r["complete"] for r in past+future):
+        return None
+    p0= past[0].get("open")
+    p1= past[-1].get("mark")
+    p2= future[-1].get("mark")
+    if not all(x and x>0 for x in (p0,p1,p2)): return None
+    before,after=pct(p0,p1),pct(p1,p2)
+    if before*after>=0 or min(abs(before),abs(after))<TURN_MIN_PCT: return None
+    return dict(pair=pair,anchor=anchor,resolved_at=anchor+900,
+                direction="UP" if after>0 else "DOWN",before_pct=before,after_pct=after,
+                score=min(abs(before),abs(after)),start_price=p0,turn_price=p1,end_price=p2,
+                long_usdt_est=sum(r["long_usdt_est"] for r in past),
+                short_usdt_est=sum(r["short_usdt_est"] for r in past))
+
+
+def top_reversals(rows,pair,end):
+    by_minute={r["minute"]:r for r in rows}
+    found=[]
+    last=(end-900)//300*300
+    for anchor in range((end-86400+900+299)//300*300,last+1,300):
+        result=reversal(by_minute,pair,anchor)
+        if result: found.append(result)
+    # Overlapping 30m observation windows shouldn't dominate the ranking.
+    selected=[]
+    for r in sorted(found,key=lambda r:(-r["score"],-r["anchor"])):
+        if any(abs(r["anchor"]-x["anchor"])<1800 for x in selected): continue
+        selected.append(r)
+        if len(selected)==5: break
+    return selected
+
+
+def publish_map(db,end,book):
+    import gspread
+    try: tab=book.worksheet(MAP_SHEET)
+    except gspread.WorksheetNotFound:
+        tab=book.add_worksheet(title=MAP_SHEET,rows=5,cols=3)
+        tab.freeze(rows=1)
+    existing=tab.row_values(1)
+    if existing and existing!=MAP_HEADER: raise ValueError("unexpected map sheet schema")
+    result=[MAP_HEADER]
+    for pair in PAIRS:
+        rows=read(db,pair,end-86400,end)
+        payload=dict(maps=[price_map([r for r in rows if r["minute"]>=end-m*60],pair,m) for m in MAP_WINDOWS],
+                     reversals=top_reversals(rows,pair,end),turn_min_pct=TURN_MIN_PCT,
+                     reversal_covered=sum(bool(r["complete"]) for r in rows))
+        raw=json.dumps(payload,separators=(",",":"),allow_nan=False)
+        if len(raw)>49000: raise ValueError("map payload too large")
+        result.append([pair,end,raw])
+    tab.update(range_name="A1:C3",values=result,raw=True)
+    print("LIQ_V1_MAP_PANEL",end,flush=True)
+
+
 def archive(db,end,client,bucket):
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -277,7 +365,19 @@ def archive(db,end,client,bucket):
     for pair in PAIRS:
         # Completed minutes plus features captured at the 15m boundary.
         for r in read(db,pair,end-900,end):
-            records.append(dict(kind="minute",**r))
+            # Flat Parquet rows preserve all observed price bands without changing legacy metrics.
+            bands=r.pop("bands",None)
+            records.append(dict(kind="minute",map_capture=bands is not None,**r))
+            if bands is not None:
+                for lo,v in bands.items():
+                    records.append(dict(kind="price_band",pair=pair,minute=r["minute"],
+                                        level_lo=int(lo),level_hi=int(lo)+BAND_STEPS[pair],
+                                        complete=r["complete"],long_usdt_est=v[0],short_usdt_est=v[1],
+                                        long_count=v[2],short_count=v[3]))
+        turn_rows={r["minute"]:r for r in read(db,pair,end-2400,end)}
+        for resolved in range(end-600,end+1,300):
+            turn=reversal(turn_rows,pair,resolved-900)
+            if turn: records.append(dict(kind="reversal",**turn))
         context=db.execute("SELECT st,stma FROM context WHERE boundary=?",(end,)).fetchone()
         for m in WINDOWS:
             r=summarize(read(db,pair,end-m*60,end),m,pair,end)
@@ -310,6 +410,7 @@ def delivery(path):
     book=None
     client=bucket=None
     last_panel=0
+    last_map=0
     while True:
         # Delay 75s for a completed boundary and the existing ST publisher.
         now=int(time.time())
@@ -322,6 +423,13 @@ def delivery(path):
             except Exception as exc:
                 print("LIQ_V1_PANEL retry",type(exc).__name__,flush=True)
                 book=None
+        if end//180>last_map//180:
+            try:
+                if book is None: book=sheet_client()
+                publish_map(db,end,book)
+                last_map=end
+            except Exception as exc:
+                print("LIQ_V1_MAP_PANEL retry",type(exc).__name__,flush=True)
         try:
             limit=(now-75)//900*900
             earliest=db.execute("SELECT MIN(minute) FROM minutes").fetchone()[0]
