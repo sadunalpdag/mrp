@@ -37,6 +37,30 @@ class Compare(unittest.TestCase):
         self.assertEqual(a[2]["status"],"wait")
         a=e.make_rows(0,{"BTCUSDT:15m":i},None)
         self.assertEqual([r["status"] for r in a],["signal","unavailable","unavailable"])
+    def test_new_hybrid_uses_gemini_levels_not_v2(self):
+        c=candidate();i=item(c)
+        i["context"]["candles"]=[bar(0,100),bar(1,105),bar(2,108),bar(3,110)]
+        choices={"BTCUSDT:15m":{"primary":c["id"],"alternative":None}}
+        i["v2"]["side"]=-1
+        rows=e.make_rows(2700,{"BTCUSDT:15m":i},choices,revision=True)
+        self.assertEqual([r["model"] for r in rows],list(e.NEW_MODELS))
+        self.assertEqual(rows[2]["target"],c["target"])
+        self.assertEqual(rows[2]["stop"],c["stop"])
+        i["context"]["frame_trend"]["ST"]="SELL"
+        rows=e.make_rows(2700,{"BTCUSDT:15m":i},choices,revision=True)
+        self.assertEqual(rows[2]["status"],"wait")
+    def test_compact_payload_preserves_ids_and_reduces_input(self):
+        c=candidate();i=item(c)
+        i["context"].update(candles=[[x*900,110,111,109,110,150] for x in range(48)],
+            indicators={"rsi":{"value":53.02,"history":list(range(500))}})
+        compact=e.compact_payload({"BTCUSDT:15m":i})
+        q=compact["BTCUSDT:15m"]
+        self.assertEqual(q["candidates"][0]["id"],c["id"])
+        self.assertEqual(len(q["bars"]),16)
+        self.assertEqual(q["bars"][0][-1],0)
+        self.assertNotIn("history",q["indicators"]["rsi"])
+        raw=e.dump({"BTCUSDT:15m":dict(candidates=i["candidates"],**i["context"])})
+        self.assertLess(len(e.dump(compact)),len(raw)/2)
     def test_horizons_after_invalid(self):
         r=e.new_row(0,item(),"V2",item()["v2"],"signal")
         bars=[[i*900,110,110.5,107 if i==1 else 109,110] for i in range(1,33)]
@@ -67,10 +91,25 @@ class Compare(unittest.TestCase):
                 st2=e.Study(root);st2.process(market(e.START),e.START,e.START+90,call)
             self.assertEqual(len(calls),1)
             self.assertEqual(len(st2.state["rows"]),6)
+            self.assertTrue(all(r['model'] in e.NEW_MODELS for r in st2.state['rows']))
+            self.assertEqual(st2.state['revision_start'],e.START)
             self.assertEqual(len(list(Path(root,"pending").glob("*.json"))),1)
             table=e.report(st2.state,e.START+90)
-            self.assertEqual(len(table),25);self.assertTrue(all(len(r)==36 for r in table))
+            self.assertEqual(len(table),49);self.assertTrue(all(len(r)==36 for r in table))
             self.assertEqual(table[1][32],123)
+    def test_existing_legacy_rows_preserved(self):
+        with tempfile.TemporaryDirectory() as root:
+            st=e.Study(root)
+            c=candidate();i=item(c)
+            legacy=e.make_rows(e.START,{"BTCUSDT:15m":i},{"BTCUSDT:15m":{"primary":c["id"],"alternative":None}})
+            st.state.update(start=e.START,last=e.START,rows=list(legacy))
+            st.save()
+            with patch.object(e,"candidates",return_value=[]):
+                st.process(market(e.START+900),e.START+900,e.START+990)
+            self.assertEqual([r["id"] for r in st.state["rows"][:3]],[r["id"] for r in legacy])
+            self.assertEqual(st.state["revision_start"],e.START+900)
+            self.assertTrue(all(r["model"] in e.NEW_MODELS for r in st.state["rows"][3:]))
+            self.assertEqual(len(e.report(st.state,e.START+990)),49)
     def test_parquet_archive(self):
         import pyarrow.parquet as pq
         import io

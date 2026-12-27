@@ -1,7 +1,7 @@
 """Fixed 20-day, spot-only Elliott comparison. No execution or trade gate.
 
 V2 is read-only; Gemini sees independently generated candidate counts, never V2.
-Hybrid = directional consensus (uses V2 target/stop), not a second AI request.
+Legacy hybrid = V2/Gemini consensus; new hybrid = Gemini levels plus local trend/momentum confirmation.
 Each 15m slot batches the two pairs and all newly closed higher timeframes.
 """
 import hashlib
@@ -18,9 +18,12 @@ from pathlib import Path
 
 FRAMES = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 PAIRS = ("BTCUSDT", "ETHUSDT")
-MODELS = ("V2", "Gemini", "Hybrid")
+LEGACY_MODELS = ("V2", "Gemini", "Hybrid")
+NEW_MODELS = ("V2 New", "Gemini Lite", "Hybrid V2")
+MODELS = LEGACY_MODELS + NEW_MODELS
 HOURS = (8, 24, 48, 72)
-VERSION = "elliott-ai-v1"
+LEGACY_VERSION = "elliott-ai-v1"
+VERSION = "elliott-ai-v2-lite"
 START = int(datetime(2026,12,25,16,15,tzinfo=timezone.utc).timestamp())
 SHEET = "Elliott AI Compare"
 PREFIX = "elliott/ai-v1/parquet/"
@@ -33,6 +36,13 @@ Do not fabricate pivots, prices, confidence, or future data. Never recommend or 
 If no clear candidate, choose null. Return JSON object: {"choices":{"BTCUSDT:15m":{"primary":"id or null",
 "alternative":"id or null"} ...}}. Use actual JSON null (not the string). Exactly the supplied item keys;
 only candidate ids from that item. No prose. Do not force a count."""
+LEGACY_PROMPT_HASH = hashlib.sha256(PROMPT.encode()).hexdigest()
+PROMPT = """Paper-only Elliott scenario selector. Each key is independent. Candidates use classical rule-checked
+confirmed pivots. Prices in candidate and OHLC arrays are basis points relative to the signal close (0).
+Bars oldest first: [open, high, low, close] in basis points. Candidate points [barsAgo, priceBP, confirmedBarsAgo].
+Select primary and optional alternative IDs, or JSON null if unclear. Evaluate wave shape, recent momentum,
+trend and indicator context. No future data, recommendations or invented IDs. JSON only:
+{"choices":{"<item key>":{"primary":null,"alternative":null}}}; exactly the supplied keys, distinct valid IDs."""
 PROMPT_HASH = hashlib.sha256(PROMPT.encode()).hexdigest()
 HEADER = ["pair","tf","model","slots","available","signals","direction_hit","direction_n",
           "fib_hit","fib_n","invalid","ambiguous","tp8","n8","tp24","n24","tp48","n48",
@@ -204,6 +214,54 @@ def prepare(data,boundary):
     return items
 
 
+def compact_indicators(ind):
+    # Keep small scalar metrics only; prevent nested historical structures from exploding prompts.
+    out={}
+    for name,value in ind.items():
+        if number(value):
+            out[name]=round(value,5)
+        elif isinstance(value,dict):
+            vals={str(k)[:32]:round(v,5) if number(v) else v[:24] for k,v in value.items()
+                  if number(v) or isinstance(v,str) and len(v)<=24}
+            if vals: out[name]=dict(list(vals.items())[:10])
+    return out
+
+
+def compact_payload(items):
+    payload={}
+    for key,it in items.items():
+        if not it["candidates"]:continue
+        entry=it["entry"]
+        ctx=it["context"]
+        candles=ctx["candles"]
+        last=candles[-1][0]
+        step=FRAMES[it["tf"]]
+        bp=lambda p:round((p/entry-1)*10000,1)
+        payload[key]=dict(
+            candidates=[dict(id=c["id"],wave=c["wave"],side=c["side"],target=bp(c["target"]),stop=bp(c["stop"]),
+                    points=[[int((last-p["t"])/step),bp(p["price"]),int((last-p["confirmed"])/step)] for p in c["points"]],
+                    w2_ratio=round(c["w2_ratio"],3),w4_ratio=None if c["w4_ratio"] is None else round(c["w4_ratio"],3))
+                    for c in it["candidates"]],
+            bars=[[bp(p) for p in b[1:5]] for b in candles[-16:]],
+            indicators=compact_indicators(ctx.get("indicators",{})),
+            st15=ctx.get("st15"),frame_trend={k:ctx["frame_trend"].get(k) for k in ("ST","STMA")})
+    return payload
+
+
+def hybrid_v2(selected,context):
+    """Two of ST, STMA and 3-bar close momentum agree with Gemini direction.
+    Use Gemini's own rule-checked Fibonacci levels, independent of V2."""
+    if not selected:return None
+    side=selected["side"]
+    want="BUY" if side==1 else "SELL"
+    trend=context.get("frame_trend",{})
+    bars=context.get("candles",[])
+    if len(bars)<4:return None
+    momentum=side*(bars[-1][4]-bars[-4][4])>0
+    votes=int(trend.get("ST")==want)+int(trend.get("STMA")==want)+int(momentum)
+    return selected if votes>=2 else None
+
+
 def ask(items):
     import requests
     key=os.getenv("GEMINI_API_KEY","").strip()
@@ -211,13 +269,13 @@ def ask(items):
     model=(os.getenv("ELLIOTT_GEMINI_MODEL") or os.getenv("BTC_ST_GEMINI_MODEL") or
            os.getenv("BTC_SCALP_GEMINI_MODEL") or "gemini-2.5-flash").strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,80}",model): raise ValueError("model")
-    payload={k:dict(candidates=v["candidates"],**v["context"]) for k,v in items.items() if v["candidates"]}
+    payload=compact_payload(items)
     if not payload: return {},{},model
     r=requests.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",
         headers={"x-goog-api-key":key},
         json={"systemInstruction":{"parts":[{"text":PROMPT}]},
               "contents":[{"parts":[{"text":dump(payload)}]}],
-              "generationConfig":{"responseMimeType":"application/json","temperature":0.1,"maxOutputTokens":2048}},
+              "generationConfig":{"responseMimeType":"application/json","temperature":0.1,"maxOutputTokens":768}},
         timeout=(5,35))
     r.raise_for_status()
     obj=r.json()
@@ -247,7 +305,7 @@ def new_row(boundary,it,model,f,status,alt=None):
                 dir8=None, gap=False, outcomes={str(h):None for h in HOURS})
 
 
-def make_rows(boundary,items,answers):
+def make_rows(boundary,items,answers,revision=False):
     rows=[]
     for k,it in items.items():
         v=it["v2"]
@@ -257,7 +315,13 @@ def make_rows(boundary,items,answers):
         alt=next((c for c in it["candidates"] if c["id"]==choice.get("alternative")),None)
         hybrid=v if v and selected and v["side"]==selected["side"] else None
         v2_ok=it["v2_available"]
-        for model,f,ok,alternative in (("V2",v if v2_ok else None,v2_ok,None),("Gemini",selected,available,alt),("Hybrid",hybrid if v2_ok else None,available and v2_ok,None)):
+        if revision:
+            models=(("V2 New",v if v2_ok else None,v2_ok,None),("Gemini Lite",selected,available,alt),
+                    ("Hybrid V2",hybrid_v2(selected,it["context"]),available,None))
+        else:
+            models=(("V2",v if v2_ok else None,v2_ok,None),("Gemini",selected,available,alt),
+                    ("Hybrid",hybrid if v2_ok else None,available and v2_ok,None))
+        for model,f,ok,alternative in models:
             rows.append(new_row(boundary,it,model,f,"signal" if f else "wait" if ok else "unavailable",alternative))
     return rows
 
@@ -309,8 +373,12 @@ def report(state,now):
     output=[HEADER]
     for pair in PAIRS:
         for tf in FRAMES:
-            common=[rs for (p,f,_),rs in paired.items() if p==pair and f==tf and {"V2","Gemini"}<=set(rs)]
             for model in MODELS:
+                revised=model in NEW_MODELS
+                paired_models={"V2 New","Gemini Lite"} if revised else {"V2","Gemini"}
+                common=[rs for (p,f,_),rs in paired.items() if p==pair and f==tf and paired_models<=set(rs)]
+                start=state.get("revision_start",0) if revised else state["start"]
+                end=state["start"]+20*86400 if revised else state.get("revision_start") or state["start"]+20*86400
                 rs=groups.get((pair,tf,model),[])
                 signals=[r for r in rs if r["status"]=="signal"]
                 dr=[r["dir8"] for r in signals if r["dir8"] is not None]
@@ -324,7 +392,7 @@ def report(state,now):
                     results.count("hit"),len(results),results.count("invalid"),sum(r["fib_result"]=="both" for r in signals),
                     *tp,min((r["mae"] for r in signals),default=0),sum(rs[model]["dir8"] for rs in common if model in rs),sum(model in rs for rs in common),
                     last.get("wave") or "",last.get("side") or 0,last.get("target") or "",last.get("stop") or "",
-                    last.get("boundary") or 0,state["start"],state["start"]+20*86400,now,requests,tokens,api_model,VERSION,
+                    last.get("boundary") or 0,start,end,now,requests,tokens,api_model,VERSION if revised else LEGACY_VERSION,
                     sum(r["gap"] for r in signals)])
     return output
 
@@ -354,13 +422,16 @@ class Study:
         usage=None
         if st["start"]<=boundary<st["start"]+20*86400 and now-boundary<=240:
             items=prepare(data,boundary)
+            if not st.get("revision_start"):
+                st["revision_start"]=boundary
+                self.save()
             attempt_key=str(boundary)
             attempted=st["attempts"].get(attempt_key)
             if attempted is None:
                 cap=max(0,min(96,int(os.getenv("ELLIOTT_GEMINI_DAILY_LIMIT","96"))))
                 used=sum(bool(a.get("sent")) for k,a in st["attempts"].items() if int(k)//86400==boundary//86400)
                 any_c=any(v["candidates"] for v in items.values())
-                attempted={"sent":any_c and used<cap,"usage":{},"model":None,"answers":None}
+                attempted={"sent":any_c and used<cap,"usage":{},"model":None,"answers":None,"version":VERSION}
                 st["attempts"][attempt_key]=attempted
                 self.save()  # claim before API dispatch, no retry after uncertain billing
                 if attempted["sent"]:
@@ -370,10 +441,10 @@ class Study:
                     except Exception as exc:
                         print("EW_AI_REQUEST_FAILED",type(exc).__name__,flush=True)
                     self.save()
-            answers=attempted["answers"]
+            answers=attempted["answers"] if attempted.get("version")==VERSION else None
             # If the response falls after freshness cutoff it isn't used.
             if time.time()-boundary>300 and call is ask: answers=None
-            new=make_rows(boundary,items,answers)
+            new=make_rows(boundary,items,answers,revision=True)
             st["rows"].extend(new)
             changed.extend(new)
             usage={"boundary":boundary,**attempted,"inputs":{k:dict(v) for k,v in items.items()}}
@@ -399,9 +470,9 @@ def archive_pending(study,client,bucket):
                 target=r["target"],stop=r["stop"],mae=r["mae"],tp_at=r["tp_at"],fib_result=r["fib_result"],
                 fib_at=r["fib_at"],direction8=r["dir8"],tp8=r["outcomes"]["8"],tp24=r["outcomes"]["24"],
                 tp48=r["outcomes"]["48"],tp72=r["outcomes"]["72"],data_gap=r["gap"],
-                payload=dump(r),prompt_hash=PROMPT_HASH))
+                payload=dump(r),prompt_hash=LEGACY_PROMPT_HASH if r["model"] in LEGACY_MODELS else PROMPT_HASH))
         if evt["usage"] is not None:
-            rows.append(dict(boundary=b,kind="request",record_id=str(b),payload=dump(evt["usage"]),prompt_hash=PROMPT_HASH))
+            rows.append(dict(boundary=b,kind="request",record_id=str(b),payload=dump(evt["usage"]),prompt_hash=PROMPT_HASH if evt["usage"].get("version")==VERSION else LEGACY_PROMPT_HASH))
         if not rows:
             path.unlink(); continue
         I,S,F,B=pa.int64(),pa.string(),pa.float64(),pa.bool_()
@@ -443,7 +514,8 @@ def publish(rows):
         tab=book.add_worksheet(title=SHEET,rows=40,cols=len(HEADER)); tab.freeze(rows=1)
     existing=tab.row_values(1)
     if existing and existing!=HEADER: raise ValueError("unexpected sheet schema")
-    tab.update(range_name="A1:AJ25",values=rows,raw=True)
+    if tab.row_count<len(rows):tab.resize(rows=len(rows))
+    tab.update(range_name=f"A1:AJ{len(rows)}",values=rows,raw=True)
     print("EW_AI_SHEETS",len(rows)-1,flush=True)
 
 
