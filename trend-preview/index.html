@@ -70,6 +70,17 @@
 #elliottAi .ai-latest article{display:flex;flex-direction:column;gap:5px;min-width:0;background:#142233;border:1px solid #30445a;border-radius:10px;padding:14px}
 #elliottAi .ai-latest b,#elliottAi .ai-latest small{display:block;overflow-wrap:normal;word-break:normal}
 #elliottAi .ai-latest small{line-height:1.5}
+#elliottAi .ai-chart{display:block;min-width:0;max-width:100%;margin:16px 0;padding:14px;background:#111e2c;border:1px solid #30445a;border-radius:12px}
+#elliottAi .ai-chart h3{margin:0 0 8px}
+#elliottAi .ai-chart svg{display:block;width:100%;height:auto;max-height:440px;margin:10px auto}
+#elliottAi .ai-chart small{display:block;line-height:1.55;overflow-wrap:anywhere}
+#elliottAi .ai-chart .ai-chart-options{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+#elliottAi .ai-chart-options button{background:#172b3e;color:#e9f2ff;border:1px solid #38536b;border-radius:8px;padding:8px 11px;font:inherit;cursor:pointer}
+#elliottAi .ai-chart-options button[aria-pressed=true]{border-color:#8bc9ff;background:#23415a}
+#elliottAi .ai-chart-legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;margin:8px 0}
+#elliottAi .ai-chart-legend span{display:inline-flex;align-items:center;gap:5px}
+#elliottAi .ai-chart-legend i{width:12px;height:3px;display:inline-block}
+
 
 #aiPredict{display:block;min-width:0}#aiPredict[hidden]{display:none}
 #aiPredict .ap-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
@@ -170,6 +181,7 @@
 <div class="ai-controls"><label>Coin<select id="aiPair"><option>BTCUSDT</option><option>ETHUSDT</option></select></label><label>Periyot<select id="aiTf"><option value="15m">15 dakika</option><option value="1h">1 saat</option><option value="4h">4 saat</option><option value="1d">1 gün</option></select></label></div>
 <label>Karşılaştırma grubu <select id="aiCohort"><option value="new">Yeni test</option><option value="old">Eski test</option></select></label><div class="ai-scroll"><table id="aiTable"><thead><tr><th>Ölçüm</th><th>V2</th><th>Gemini</th><th>Hibrit</th></tr></thead><tbody></tbody></table></div>
 <p>TP: seçilen yönde %1 fiyat hareketi, komisyon/kaldıraç yok. Yön: 8 saatteki kapanış. Fibonacci: hedef veya geçersizlik ilk dokunuşu, 72 saat; aynı mumda ikisi belirsiz. TP izlemesi geçersizlikten sonra da sürer. Ortak örnek: aynı grupta V2 ve Gemini'nin aynı kapanışta yön verdiği tahminler. Hibritin ortak sonucu bu zamanların kendi sinyal verdiği alt kümesidir. Yeşil ≥%90, sarı ≥%80, kırmızı diğer; 5'ten az sonuç gri.</p>
+<div class="ai-chart"><h3>Fiyat ve Elliott hedefleri</h3><small id="aiChartMeta" aria-live="polite">Mum verisi bekleniyor…</small><div class="ai-chart-options"><button type="button" id="aiChartFull" aria-pressed="true">Tüm seviyeler</button><button type="button" id="aiChartZoom" aria-pressed="false">Mum ayrıntısı</button></div><div id="aiChartLegend" class="ai-chart-legend"></div><div id="aiChartPlot"></div><small id="aiChartNote">Kesikli çizgiler sabit tahmin seviyeleridir; ileriye dönük fiyat yolu değildir.</small></div>
 <h3>Son sabit tahminler</h3><div class="ai-latest" id="aiLatest"></div>
 </section>
 <section id="bouncePanel" hidden>
@@ -1070,6 +1082,69 @@ refresh();setInterval(refresh,120000);window.addEventListener('hashchange',refre
 (()=>{
 const panel=document.querySelector('#elliottAi'),info=document.querySelector('#aiInfo'),tbody=document.querySelector('#aiTable tbody'),latest=document.querySelector('#aiLatest'),pair=document.querySelector('#aiPair'),tf=document.querySelector('#aiTf'),cohort=document.querySelector('#aiCohort'),thead=document.querySelector('#aiTable thead tr');
 let rows=[],busy=false;
+
+const chartMeta=document.querySelector('#aiChartMeta'),chartPlot=document.querySelector('#aiChartPlot'),chartLegend=document.querySelector('#aiChartLegend'),chartNote=document.querySelector('#aiChartNote'),chartFull=document.querySelector('#aiChartFull'),chartZoom=document.querySelector('#aiChartZoom');
+const chartSteps={'15m':900,'1h':3600,'4h':14400,'1d':86400},chartColors=['#78b8ff','#e9b65b','#bfa1ff'];
+let waveData=null,waveBusy=false,waveError=false,waveFetched=0,chartDetail=false;
+const validPrice=p=>p!==null&&p!==''&&Number.isFinite(Number(p))&&Number(p)>0;
+const modelName=m=>({'Hybrid':'Hibrit eski','Hybrid V2':'Hibrit V2','V2 New':'V2'})[m]||m;
+const chartFmt=p=>Number(p).toLocaleString('tr-TR',{maximumFractionDigits:2});
+const signed=p=>(p>=0?'+':'−')+'%'+Math.abs(p).toLocaleString('tr-TR',{maximumFractionDigits:2,minimumFractionDigits:2});
+const shortStamp=t=>new Date(t*1000).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+function chartSelected(){const revised=rows.some(r=>r.model==='V2 New')&&cohort.value==='new';return (revised?['V2 New','Gemini Lite','Hybrid V2']:['V2','Gemini','Hybrid']).map(m=>rows.find(r=>r.pair===pair.value&&r.tf===tf.value&&r.model===m));}
+function drawAiChart(selected=chartSelected()){
+ chartPlot.replaceChildren();chartLegend.replaceChildren();
+ chartFull.setAttribute('aria-pressed',String(!chartDetail));chartZoom.setAttribute('aria-pressed',String(chartDetail));
+ const d=waveData?.[pair.value]?.[tf.value],v=d?.v2,step=chartSteps[tf.value];
+ if(!d||!validPrice(d.price)||!Number.isFinite(Number(d.end))){chartMeta.textContent=waveError?'Mum kaynağına erişilemedi.':'Seçilen coin ve periyot için mum verisi bekleniyor.';chartNote.textContent='Sabit tahminler aşağıdaki kartlarda gösterilir.';return;}
+ const current=Number(d.price),end=Number(d.end),stale=waveError||Date.now()/1000>end+step+120;
+ const candidate=v?.primary;
+ const side=s=>s===1?'Yukarı':s===-1?'Aşağı':'Bekle';
+ const coherent=v?.asof===d.end;
+ chartMeta.textContent=pair.value+' · '+tf.options[tf.selectedIndex].text+' · '+stamp(end)+' TSİ · Son kapanış '+chartFmt(current)+' USDT'+(stale?' · VERİ ESKİ':'')+' · Ana sayfa V2: '+(!coherent?'güncel sayım yok':candidate?'Dalga '+candidate.wave+' adayı / '+side(candidate.side):'Bekle');
+ const candles=[...new Map((Array.isArray(v?.candles)?v.candles:[]).filter(c=>Array.isArray(c)&&c.length>=5&&Number.isFinite(Number(c[0]))&&c[0]<=end&&c.slice(1,5).every(validPrice)&&c[2]>=Math.max(c[1],c[4])&&c[3]<=Math.min(c[1],c[4])).map(c=>[Number(c[0]),c.slice(0,5).map(Number)])).values()].sort((a,b)=>a[0]-b[0]).slice(-120);
+ if(candles.length<2){chartNote.textContent='Yeterli kapanmış mum yok; sabit seviyeler aşağıdaki kartlarda görülebilir.';return;}
+ const start=candles[0][0],last=candles[candles.length-1][0],points=(coherent&&Array.isArray(candidate?.points)?candidate.points:[]).filter(p=>validPrice(p.price)&&Number.isFinite(Number(p.t))&&p.t>=start&&p.t<=last);
+ const signals=selected.flatMap((r,i)=>r&&Number(r.latest_utc)>0&&Number(r.latest_utc)<=end&&[1,-1].includes(Number(r.latest_side))&&validPrice(r.latest_target)&&validPrice(r.latest_stop)?[{r,i,color:chartColors[i],time:Number(r.latest_utc),target:Number(r.latest_target),stop:Number(r.latest_stop)}]:[]);
+ const levels=signals.flatMap(s=>[{p:s.target,type:'Hedef',s},{p:s.stop,type:'Geçersiz',s}]);
+ const prices=candles.flatMap(c=>[c[2],c[3]]).concat(current,points.map(p=>Number(p.price)),chartDetail?[]:levels.map(l=>l.p));
+ const low=Math.min(...prices),high=Math.max(...prices),pad=Math.max((high-low)*.08,current*.0005),min=low-pad,max=high+pad;
+ const X=12,R=260,top=17,bottom=206,x=t=>X+(R-X)*(t-start)/Math.max(step,last-start),y=p=>top+(bottom-top)*(max-p)/(max-min);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 360 236');svg.setAttribute('role','img');svg.setAttribute('aria-label','Kapanmış mumlar, V2 dalga noktaları ve modellerin sabit hedef ve geçersizlik seviyeleri');
+ function node(tag,attrs={},label){const e=document.createElementNS(svg.namespaceURI,tag);for(const [k,val] of Object.entries(attrs))e.setAttribute(k,String(val));if(label!=null)e.textContent=label;svg.append(e);return e;}
+ function line(x1,y1,x2,y2,stroke,dash,width=1){return node('line',{x1,y1,x2,y2,stroke,'stroke-width':width,...(dash?{'stroke-dasharray':dash}:{})});}
+ function label(xx,yy,s,color='#a8bfd4',size=10,anchor='start'){return node('text',{x:xx,y:yy,fill:color,'font-size':size,'text-anchor':anchor},s);}
+ for(let i=0;i<5;i++){const p=min+(max-min)*i/4;line(X,y(p),R,y(p),'#34465a','2 4');label(355,y(p)+3,chartFmt(p),'#91a8c2',10,'end');}
+ const w=Math.min(5,Math.max(.7,(R-X)*step/Math.max(step,last-start)*.65));
+ for(const [t,o,h,l,c] of candles){const col=c>=o?'#4ec7a3':'#ec8590';line(x(t),y(h),x(t),y(l),col,null,.8);node('rect',{x:x(t)-w/2,y:Math.min(y(o),y(c)),width:w,height:Math.max(.7,Math.abs(y(o)-y(c))),fill:col});}
+ if(points.length>=2)node('polyline',{points:points.map(p=>x(p.t)+','+y(p.price)).join(' '),fill:'none',stroke:'#c5dfff','stroke-width':1.4});
+ points.forEach((p,i)=>{node('circle',{cx:x(p.t),cy:y(p.price),r:2.6,fill:'#c5dfff'});label(x(p.t),y(p.price)+(i%2? -5:11),String(p.label??''),'#e1efff',10,'middle');});
+ // Identical levels are combined rather than painting one model over another.
+ const groups=new Map();
+ for(const l of levels){const key=l.type+'|'+l.p;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(l);}
+ let hidden=0;
+ for(const ls of groups.values()){const l=ls[0];if(l.p<min||l.p>max){hidden+=ls.length;continue;}const yy=y(l.p),from=x(Math.max(start,Math.min(last,Math.min(...ls.map(a=>a.s.time)))));for(let i=0;i<ls.length;i++)line(from,yy,R,yy,ls[i].s.color,l.type==='Hedef'?'6 4':'2 4',1.4+i*.1).setAttribute('stroke-dashoffset',String(i*5));
+ label(Math.min(R-7,from+3),Math.max(top+9,yy-3),l.type==='Hedef'?'H':'G',ls[0].s.color,9);
+ }
+ line(X,y(current),R,y(current),'#f4f7ff','3 3',1.3);node('circle',{cx:R,cy:y(current),r:3,fill:'#fff'});label(355,Math.max(top+9,Math.min(bottom-3,y(current)-5)),chartFmt(current),'#fff',10,'end');
+ label(X,225,shortStamp(start));label(R,225,shortStamp(last),'#a8bfd4',10,'end');
+ chartPlot.append(svg);
+ function legend(color,name){const s=document.createElement('span'),i=document.createElement('i');i.style.background=color;s.append(i,document.createTextNode(name));chartLegend.append(s);}
+ legend('#c5dfff','V2 onaylı pivotlar');legend('#f4f7ff','Son kapanış');for(const s of signals)legend(s.color,modelName(s.r.model));
+ chartNote.textContent='H / uzun kesik: hedef · G / kısa kesik: geçersizlik. Ekrandaki sabit kayıtlar aktif emir veya kesin dalga değildir.'+(hidden?' '+hidden+' seviye mum ayrıntısının dışında; Tüm seviyeler ile görün.':'')+(signals.some(s=>s.time<start)?' Bazı sinyaller grafikteki mum geçmişinden önce oluştu.':'')+(waveError?' Bağlantı kesildi; son veri gösteriliyor.':'');
+}
+function chartDistance(r){
+ const d=waveData?.[pair.value]?.[tf.value],price=d?.price;
+ if(!r.latest_utc||!validPrice(price)||!validPrice(r.latest_target)||!validPrice(r.latest_stop))return '';
+ return 'Son kapanışa göre hedef '+signed((Number(r.latest_target)/Number(price)-1)*100)+' · geçersiz '+signed((Number(r.latest_stop)/Number(price)-1)*100)+(waveError||Date.now()/1000>Number(d.end)+chartSteps[tf.value]+120?' · eski fiyat':'');
+}
+async function refreshChart(force=false){
+ if(panel.hidden||document.hidden||waveBusy||(!force&&Date.now()-waveFetched<110000))return;
+ waveBusy=true;try{const res=await fetch('https://mrp-pattern-feed.onrender.com/waves',{signal:AbortSignal.timeout(20000),credentials:'omit'});if(!res.ok)throw Error();const x=await res.json();if(!x.BTCUSDT&&!x.ETHUSDT)throw Error();waveData=x;waveError=false;waveFetched=Date.now();}catch{waveError=true;}finally{waveBusy=false;render();}
+}
+chartFull.onclick=()=>{chartDetail=false;drawAiChart();};chartZoom.onclick=()=>{chartDetail=true;drawAiChart();};
+
 const fmt=n=>Number(n).toLocaleString('tr-TR',{maximumFractionDigits:4});
 const stamp=t=>t?new Date(Number(t)*1000).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'}):'—';
 function cell(tr,value,cls){const td=document.createElement('td');td.textContent=value;if(cls)td.className=cls;tr.append(td);}
@@ -1084,6 +1159,7 @@ function render(){
  const labels=revised?['Ölçüm','V2','Gemini Lite','Hibrit V2']:['Ölçüm','V2','Gemini','Hibrit eski'];
  thead.replaceChildren(...labels.map(label=>{const th=document.createElement('th');th.textContent=label;return th}));
  const selected=models.map(m=>rows.find(r=>r.pair===pair.value&&r.tf===tf.value&&r.model===m));
+ drawAiChart(selected);
  if(selected.some(r=>!r))return;
  const d=selected[0];
  info.textContent='Test: '+stamp(d.study_start)+' – '+stamp(d.study_end)+' TSİ · Güncelleme: '+stamp(d.updated)+' · Gemini '+(d.api_model||'bekleniyor')+' · UTC bugün '+d.requests_today+' çağrı / '+fmt(d.tokens_today)+' token';
@@ -1099,12 +1175,13 @@ function render(){
   const card=document.createElement('article'),title=document.createElement('b'),desc=document.createElement('small');
   title.textContent=({'Hybrid':'Hibrit eski','Hybrid V2':'Hibrit V2','V2 New':'V2'})[r.model]||r.model;card.append(title);
   desc.textContent=r.latest_utc?('Dalga '+r.latest_wave+' · '+(r.latest_side===1?'Yukarı':'Aşağı')+' · '+stamp(r.latest_utc)):'Henüz yön sinyali yok';card.append(desc);
-  if(r.latest_utc){const p=document.createElement('small');p.textContent='Hedef '+fmt(r.latest_target)+' · Geçersiz '+fmt(r.latest_stop);card.append(p);}
+  if(r.latest_utc){const p=document.createElement('small');p.textContent='Hedef '+fmt(r.latest_target)+' · Geçersiz '+fmt(r.latest_stop);card.append(p);const delta=chartDistance(r);if(delta){const q=document.createElement('small');q.textContent=delta;card.append(q);} }
   latest.append(card);
  }
 }
 async function refresh(){
  if(panel.hidden||document.hidden||busy)return;
+ void refreshChart();
  busy=true;
  try{const r=await fetch('https://mrp-pattern-feed.onrender.com/elliott-ai',{signal:AbortSignal.timeout(20000),credentials:'omit'});if(!r.ok)throw Error();
  const x=await r.json();if(!Array.isArray(x.rows)||![24,48].includes(x.rows.length))throw Error();const firstNew=x.rows.some(r=>r.model==='V2 New')&&!rows.some(r=>r.model==='V2 New');rows=x.rows;if(firstNew)cohort.value='new';render();
