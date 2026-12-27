@@ -397,16 +397,22 @@ def step():
                         except Exception as exc:
                             LOG.warning("Hammer candidate skipped: %s",type(exc).__name__)
                     if tf in ("1h","15m") and name == "Morning Star":
+                        queued = False
                         try:
                             import bull_pattern_entry_policy as entries
                             candidate = entries.morning_candidate(
                                 ident, symbol, tf, name, now / 1000, anchor / 1000)
                             candidate["btc_signal_bar"] = (decision or {}).get("close_ms")
                             candidate["signal_price"] = entry
-                            entries.offer(candidate, time.time())
+                            queued = entries.offer(candidate, time.time())
                         except Exception as exc:
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
-                    # Paper entry/8h results remain recorded; Telegram notification disabled.
+                        try:
+                            import bull_pattern_entry_policy as entries
+                            entries.notify_limit_signal(symbol, name, tf, entry, queued)
+                        except Exception as exc:
+                            LOG.warning("Morning Star limit notice skipped: %s", type(exc).__name__)
+                    # No Hammer or 8h result Telegram notifications.
             except cb_scan.QuotaDeferred as exc:
                 print("[CANDLESTICK QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
                 break
