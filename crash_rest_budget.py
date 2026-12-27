@@ -36,7 +36,7 @@ def estimated_weight(path, params=None, method=None):
     """
     params = params or {}
     if path == "/fapi/v1/order":
-        if method == "POST":
+        if method in ("POST", "PUT"):
             return 0  # Binance IP weight 0, ORDERS 10s/1m counters still apply.
         if method in ("GET", "DELETE"):
             return 1
@@ -71,6 +71,9 @@ def priority_for(method, path, params=None):
     if path == "/fapi/v1/order":
         # TP placement/verification and cancelling aged entries outrank entry preflight.
         if method == "DELETE" or (method == "POST" and (params or {}).get("side") == "SELL"):
+            return "protect"
+        if (method == "PUT" and (params or {}).get("side") == "SELL"
+                and str((params or {}).get("origClientOrderId", "")).startswith("cbm")):
             return "protect"
         if method == "GET":
             return "protect"
