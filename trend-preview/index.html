@@ -1159,5 +1159,41 @@ pair.addEventListener('change',render);tf.addEventListener('change',render);wind
 })()
 </script>
 
+<script>
+(()=>{
+const url='https://mrp-pattern-feed.onrender.com/liquidation';
+const panels={BTCUSDT:document.getElementById('btcPanel'),ETHUSDT:document.getElementById('ethPanel')};
+const cards={}; let busy=false,lastAttempt=0;
+const windows={5:'5 dk',15:'15 dk',60:'1 saat',240:'4 saat',1440:'24 saat'};
+const fmt=(v,d=2)=>v==null?'—':Number(v).toLocaleString('tr-TR',{maximumFractionDigits:d})+'%';
+const money=v=>v==null?'—':Number(v).toLocaleString('tr-TR',{notation:'compact',maximumFractionDigits:2})+' USDT';
+for(const [pair,parent] of Object.entries(panels)){
+ if(!parent)continue;
+ const el=document.createElement('section');el.style.cssText='background:#131e2c;border:1px solid #2b4056;border-radius:12px;padding:14px;margin:16px 0';
+ el.innerHTML='<h3 style="margin:0 0 8px">Bybit Likidasyon V1</h3><small class="liqStatus">Veri bekleniyor · yalnızca araştırma</small><div style="overflow-x:auto"><table style="width:100%;margin-top:12px;white-space:nowrap"><thead><tr><th>Süre</th><th>Long</th><th>Short</th><th>Kapsama</th></tr></thead><tbody></tbody></table></div><p class="liqMetrics" style="font-size:13px;margin:12px 0 0"></p><small style="display:block;margin-top:8px;color:#a2afbd">Gerçekleşen likidasyonların iflas fiyatı üzerinden tahmini tutarı. Gelecek likidasyon haritası değildir. Otomatik alıma etkisi yok.</small>';
+ parent.appendChild(el);cards[pair]=el;
+}
+function draw(x){
+ const stale=x.status!=='ok'||!x.updated||Date.now()/1000-x.updated>420;
+ for(const [pair,card] of Object.entries(cards)){
+  const rows=(x.rows||[]).filter(r=>r.pair===pair);
+  const status=card.querySelector('.liqStatus');
+  status.textContent=rows.length?((stale?'Güncel değil · ':'Son kayıt · ')+new Date(x.updated*1000).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'})+' TSİ · sanal araştırma'):'Veri birikiyor · yalnızca araştırma';
+  const body=card.querySelector('tbody');body.replaceChildren();
+  for(const m of [5,15,60,240,1440]){
+   const r=rows.find(x=>x.minutes===m)||{};const tr=document.createElement('tr');
+   for(const [i,v] of [windows[m],money(r.long_usdt_est),money(r.short_usdt_est),r.covered==null?'—':r.covered+'/'+m+' dk'].entries()){
+    const cell=document.createElement('td');cell.textContent=v;cell.style.padding='9px 5px';
+    if(i===1)cell.style.color='#ff8794';if(i===2)cell.style.color='#68d6a6';tr.appendChild(cell);
+   }body.appendChild(tr);
+  }
+  const r=rows.find(r=>r.minutes===15)||{};
+  card.querySelector('.liqMetrics').textContent='15 dk: Fiyat '+fmt(r.price_change_pct)+' · OI '+fmt(r.oi_change_pct)+' · Funding '+fmt(r.funding_pct,4);
+ }
+}
+async function refresh(){if(busy||document.hidden||Date.now()-lastAttempt<175000)return;busy=true;lastAttempt=Date.now();try{const r=await fetch(url,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error();draw(await r.json())}catch{for(const card of Object.values(cards))card.querySelector('.liqStatus').textContent='Bağlantı bekleniyor · son değerler güncel olmayabilir.'}finally{busy=false}}
+refresh();setInterval(refresh,180000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+})();
+</script>
 </html>
 
