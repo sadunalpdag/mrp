@@ -371,6 +371,12 @@ class Observer:
             self.log("[BULL BOUNCE LIVE ERR] "+type(exc).__name__)
         self.save()
         self.log("[BULL BOUNCE LIVE] %s %s"%(rec["symbol"],rec["live_dispatch"]))
+        try:
+            import bull_pattern_entry_policy as entries
+            entries.notify_limit_signal(rec["symbol"], "Bull Bounce", "15m",
+                                        opening, rec["live_dispatch"]=="QUEUED")
+        except Exception as exc:
+            self.log("[BULL BOUNCE LIMIT NOTICE ERR] "+type(exc).__name__)
 
     def tick(self,now):
         ms=int(now*1000)
