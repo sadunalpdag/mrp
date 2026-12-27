@@ -4,6 +4,13 @@ def run():
     from datetime import datetime, timezone
     from urllib.request import urlopen
     from elliott_parquet import archive
+    # Independent public Bybit research, not connected to any order path.
+    try:
+        import threading
+        from bybit_liquidation_research import run as collect_liquidation
+        threading.Thread(target=collect_liquidation,daemon=True,name="bybit-liquidation-v1").start()
+    except Exception as err:
+        print("LIQ_V1_START",type(err).__name__,flush=True)
     last = 0
     while True:
         try:
