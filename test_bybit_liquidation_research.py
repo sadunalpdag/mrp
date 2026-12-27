@@ -18,6 +18,7 @@ class TestCapture(unittest.TestCase):
             dict(s="BTCUSDT",S="Sell",p="110",v="3")])),96)
         btc,eth=c.finish(60,123)
         self.assertEqual((btc["long_usdt_est"],btc["short_usdt_est"]),(180,330))
+        self.assertEqual(btc["bands"],{"50":[180,0,1,0],"100":[0,330,0,1]})
         self.assertEqual((btc["oi"],btc["funding_pct"]),(12,0.01))
         self.assertTrue(btc["complete"])
         self.assertFalse(eth["complete"])
@@ -36,7 +37,7 @@ class TestCapture(unittest.TestCase):
             def row(t,price=100,complete=True):
                 return dict(minute=t,pair="BTCUSDT",complete=complete,mark=price,
                   open=price,high=price*1.02,low=price*.99,oi=12,funding_pct=.01,
-                  long_usdt_est=2,short_usdt_est=1,long_count=1,short_count=1,ticks=4)
+                  long_usdt_est=2,short_usdt_est=1,long_count=1,short_count=1,ticks=4,bands={"100":[2,1,1,1]})
             m.save(db,[row(t) for t in range(0,960,60)])
             x=m.outcome(db,"BTCUSDT",60,15)
             self.assertEqual(x["status"],"complete")
@@ -53,4 +54,28 @@ class TestCapture(unittest.TestCase):
             self.assertTrue(any(r["kind"]=="features" and r["covered"]==15 for r in records))
             self.assertTrue(any(r["kind"]=="minute" and r["mark"]==100 for r in records))
             self.assertTrue(client.key.endswith(".parquet"))
+            self.assertTrue(any(r["kind"]=="price_band" and r["level_lo"]==100 for r in records))
+
+    def test_price_map_and_sharp_turn(self):
+        rows=[]
+        for i in range(30):
+            price=100-i*.1 if i<15 else 98.6+(i-14)*.15
+            row=dict(minute=i*60,pair="BTCUSDT",complete=True,open=price,mark=price,
+                     long_usdt_est=10,short_usdt_est=20)
+            if i>=15: row["bands"]={"50":[10,20,1,1]}
+            rows.append(row)
+        a=m.price_map(rows,"BTCUSDT",30)
+        self.assertEqual((a["recorded"],a["covered"],a["total_levels"]),(15,15,1))
+        self.assertEqual((a["levels"][0]["long"],a["levels"][0]["short"]),(150,300))
+        t=m.reversal({r["minute"]:r for r in rows},"BTCUSDT",900)
+        self.assertEqual(t["direction"],"UP")
+        self.assertLess(t["before_pct"],0)
+        self.assertGreater(t["after_pct"],0)
+        self.assertEqual(t["long_usdt_est"],150)
+        rows[20]["complete"]=False
+        self.assertIsNone(m.reversal({r["minute"]:r for r in rows},"BTCUSDT",900))
+        self.assertEqual(m.price_map(rows,"BTCUSDT",30)["covered"],14)
+
 if __name__=="__main__":unittest.main()
+
+
