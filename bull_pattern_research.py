@@ -498,6 +498,7 @@ def step():
                             candidate = filters.candidate(ident,sym,kind,tf,status,position,observed_at,
                                                           higher["btc_virtual"],higher["eth_context"])
                             if payload["v2_match"]:
+                                candidate["signal_price"] = obj["entry"]
                                 bull_entry.offer(candidate,time.time())
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
