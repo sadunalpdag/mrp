@@ -326,6 +326,18 @@ class BinanceBroker:
             timeInForce='GTX', quantity=qty, price=price, newClientOrderId=client_id,
             **self.close_params(position_side)))
 
+    def amend_repair_tp(self, symbol, qty, price, client_id, position_side="BOTH"):
+        # Only the manual guard's persisted, verified bot TP may be amended.
+        if not re.fullmatch(r'cbm[0-9a-f]{26}', str(client_id)):
+            raise ValueError('INVALID_OWNED_REPAIR_TP_ID')
+        if position_side not in ('BOTH', 'LONG'):
+            raise ValueError('INVALID_POSITION_SIDE')
+        params = dict(symbol=symbol, side='SELL', quantity=qty, price=price,
+                      origClientOrderId=client_id)
+        if position_side == 'BOTH':
+            params['reduceOnly'] = 'true'
+        return self.request('PUT', '/fapi/v1/order', params)
+
     def protected_info(self, symbol):
         # Only use from an existing-position TP-repair flow.
         return self.info(symbol, budget_priority='protect')
