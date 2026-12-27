@@ -81,6 +81,26 @@
 #elliottAi .ai-chart-legend span{display:inline-flex;align-items:center;gap:5px}
 #elliottAi .ai-chart-legend i{width:12px;height:3px;display:inline-block}
 
+/* The shared dashboard div rule is a 16-column indicator grid. Never use it for the chart. */
+body:has(#elliottAi:not([hidden])){width:100%;max-width:880px;min-width:0}
+#elliottAi{width:100%;max-width:100%;min-width:0;overflow-wrap:anywhere}
+#elliottAi .ai-scroll{width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain}
+#elliottAi #aiChartPlot{display:block;grid-template-columns:none;min-width:0;width:100%;max-width:100%;margin:8px 0}
+#elliottAi #aiChartPlot svg{display:block;width:100%;max-width:680px;height:auto;max-height:none;aspect-ratio:360/292;margin:0 auto}
+#elliottAi .ai-chart-options button{min-width:0;white-space:normal;flex:0 1 auto}
+#elliottAi .ai-chart-legend span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#elliottAi .ai-latest{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+@media(max-width:600px){
+ body:has(#elliottAi:not([hidden])){padding-inline:3vw}
+ #elliottAi .ai-chart{padding:10px;width:100%}
+ #elliottAi .ai-chart-options button{flex:1 1 0;padding:9px 5px;font-size:13px;min-height:44px}
+ #elliottAi .ai-chart-legend{gap:7px 10px;font-size:12px}
+ #elliottAi .ai-latest{grid-template-columns:minmax(0,1fr)}
+ #elliottAi .ai-controls{gap:8px}
+ #elliottAi .ai-chart small{font-size:12px}
+}
+
+
 
 #aiPredict{display:block;min-width:0}#aiPredict[hidden]{display:none}
 #aiPredict .ap-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
@@ -1109,9 +1129,9 @@ function drawAiChart(selected=chartSelected()){
  const levels=signals.flatMap(s=>[{p:s.target,type:'Hedef',s},{p:s.stop,type:'Geçersiz',s}]);
  const prices=candles.flatMap(c=>[c[2],c[3]]).concat(current,points.map(p=>Number(p.price)),chartDetail?[]:levels.map(l=>l.p));
  const low=Math.min(...prices),high=Math.max(...prices),pad=Math.max((high-low)*.08,current*.0005),min=low-pad,max=high+pad;
- const X=12,R=260,top=17,bottom=206,x=t=>X+(R-X)*(t-start)/Math.max(step,last-start),y=p=>top+(bottom-top)*(max-p)/(max-min);
+ const X=12,R=260,top=17,bottom=260,x=t=>X+(R-X)*(t-start)/Math.max(step,last-start),y=p=>top+(bottom-top)*(max-p)/(max-min);
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
- svg.setAttribute('viewBox','0 0 360 236');svg.setAttribute('role','img');svg.setAttribute('aria-label','Kapanmış mumlar, V2 dalga noktaları ve modellerin sabit hedef ve geçersizlik seviyeleri');
+ svg.setAttribute('viewBox','0 0 360 292');svg.setAttribute('width','360');svg.setAttribute('height','292');svg.setAttribute('role','img');svg.setAttribute('aria-label','Kapanmış mumlar, V2 dalga noktaları ve modellerin sabit hedef ve geçersizlik seviyeleri');
  function node(tag,attrs={},label){const e=document.createElementNS(svg.namespaceURI,tag);for(const [k,val] of Object.entries(attrs))e.setAttribute(k,String(val));if(label!=null)e.textContent=label;svg.append(e);return e;}
  function line(x1,y1,x2,y2,stroke,dash,width=1){return node('line',{x1,y1,x2,y2,stroke,'stroke-width':width,...(dash?{'stroke-dasharray':dash}:{})});}
  function label(xx,yy,s,color='#a8bfd4',size=10,anchor='start'){return node('text',{x:xx,y:yy,fill:color,'font-size':size,'text-anchor':anchor},s);}
@@ -1128,7 +1148,7 @@ function drawAiChart(selected=chartSelected()){
  label(Math.min(R-7,from+3),Math.max(top+9,yy-3),l.type==='Hedef'?'H':'G',ls[0].s.color,9);
  }
  line(X,y(current),R,y(current),'#f4f7ff','3 3',1.3);node('circle',{cx:R,cy:y(current),r:3,fill:'#fff'});label(355,Math.max(top+9,Math.min(bottom-3,y(current)-5)),chartFmt(current),'#fff',10,'end');
- label(X,225,shortStamp(start));label(R,225,shortStamp(last),'#a8bfd4',10,'end');
+ label(X,282,shortStamp(start));label(R,282,shortStamp(last),'#a8bfd4',10,'end');
  chartPlot.append(svg);
  function legend(color,name){const s=document.createElement('span'),i=document.createElement('i');i.style.background=color;s.append(i,document.createTextNode(name));chartLegend.append(s);}
  legend('#c5dfff','V2 onaylı pivotlar');legend('#f4f7ff','Son kapanış');for(const s of signals)legend(s.color,modelName(s.r.model));
