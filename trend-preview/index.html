@@ -88,12 +88,26 @@
 #aiPredict .ap-up{color:#61dfbc}#aiPredict .ap-down{color:#ff99a5}
 #aiPredict .ap-note{color:#a0b3c7;font-size:13px;line-height:1.5}
 @media(max-width:400px){#aiPredict .ap-cards>article{padding:10px}#aiPredict .ap-cards b{font-size:18px}#aiPredict td,#aiPredict th{padding:7px 5px;min-width:65px}}
-#elliottStocks[hidden]{display:none}#elliottStocks{min-width:0}
-.es-scroll{overflow-x:auto;margin:14px 0}.es-scroll table{width:100%;min-width:450px;border-collapse:separate;border-spacing:4px}.es-scroll td,.es-scroll th{text-align:center;padding:9px 6px;white-space:nowrap}.es-scroll th:first-child,.es-scroll td:first-child{text-align:left}
+/* Elliott Stocks uses vertical flow, not the dashboard's generic flex sections. */
+#elliottStocks{display:block;width:100%;max-width:100%;min-width:0}
+#elliottStocks[hidden]{display:none!important}
+#elliottStocks h2{margin:0 0 10px}
+#elliottStocks p{line-height:1.55;overflow-wrap:anywhere;margin:10px 0}
+#elliottStocks .es-scroll{display:block;overflow-x:auto;max-width:100%;width:100%;min-width:0;margin:14px 0;border:1px solid #29374d;border-radius:12px}
+#elliottStocks .es-scroll table{width:100%;min-width:450px;border-collapse:separate;border-spacing:4px}
+#elliottStocks .es-scroll td,#elliottStocks .es-scroll th{text-align:center;padding:9px 6px;white-space:nowrap}
+#elliottStocks .es-scroll th:first-child,#elliottStocks .es-scroll td:first-child{text-align:left}
 .es-pill{display:block;border-radius:6px;padding:8px 5px;font-weight:600}.es-up{background:#15583e;color:#a9f8d0}.es-down{background:#6d303b;color:#ffc1c8}.es-wait{background:#293b4d;color:#c9d7e5}.es-missing{background:#202a35;color:#a6b0c0}
-.es-controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}.es-controls label{display:flex;flex-direction:column;gap:7px}.es-controls select{background:#172b3e;color:#e9f2ff;min-width:0;padding:10px;border:1px solid #38536b;border-radius:8px}
-.es-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px}.es-card{border:1px solid #30445a;background:#142233;padding:13px;border-radius:9px;min-width:0}.es-card small{display:block;color:#a8bfd5;margin-bottom:6px}.es-card b{display:block;font-size:17px;overflow-wrap:anywhere}
-.es-wave{max-width:100%;margin:14px 0;padding:10px;border:1px solid #30445a;border-radius:10px;min-height:48px}.es-wave svg{width:100%;height:auto;display:block}.es-note{font-size:12px;color:#a8b7c8;line-height:1.6}
+#elliottStocks .es-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+#elliottStocks .es-controls label{display:flex;flex-direction:column;gap:7px;min-width:0}
+#elliottStocks .es-controls select{background:#172b3e;color:#e9f2ff;min-width:0;width:100%;min-height:44px;padding:10px;border:1px solid #38536b;border-radius:8px;font:inherit}
+#elliottStocks .es-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;min-width:0}
+#elliottStocks .es-card{display:block;border:1px solid #30445a;background:#142233;padding:13px;border-radius:9px;min-width:0}
+.es-card small{display:block;color:#a8bfd5;margin-bottom:6px;line-height:1.4}.es-card b{display:block;font-size:17px;overflow-wrap:anywhere}
+#elliottStocks .es-wave{display:block;width:100%;max-width:100%;min-width:0;margin:14px 0;padding:10px;border:1px solid #30445a;border-radius:10px;min-height:48px}
+.es-wave svg{width:100%;height:auto;display:block}.es-note{font-size:12px;color:#a8b7c8;line-height:1.6}
+@media(max-width:550px){#elliottStocks .es-cards{grid-template-columns:repeat(2,minmax(0,1fr))}#elliottStocks .es-card{padding:10px}#elliottStocks .es-card b{font-size:15px}}
+@media(max-width:300px){#elliottStocks .es-cards,#elliottStocks .es-controls{grid-template-columns:1fr}}
 
 /* Liquidation card: override the dashboard's generic flex sections and grid divs. */
 .liqCard{display:block;width:100%;min-width:0;background:#131e2c;border:1px solid #2b4056;border-radius:12px;padding:14px;margin:16px 0}
