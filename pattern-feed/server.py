@@ -208,11 +208,61 @@ performance_lock=threading.Lock()
 performance_cache={}
 bull_query_lock=threading.Lock()
 
+
+# Only public aggregate market data, not raw research or credentials.
+LIQ_HEADER=["pair","minutes","asof","covered","long_usdt_est","short_usdt_est",
+            "long_count","short_count","mark","price_change_pct","oi","oi_change_pct","funding_pct"]
+liq_lock=threading.Lock()
+liq_cache=None
+liq_until=0
+def read_liquidation():
+    import math
+    args=urlencode(dict(tqx='out:json',sheet='Liquidation V1',range='A1:M11',headers='1'))
+    url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
+    with urlopen(url,timeout=12) as response:
+        raw=response.read(30001).decode('utf-8')
+    if len(raw)>30000: raise ValueError("oversize")
+    prefix='google.visualization.Query.setResponse('
+    if prefix not in raw: raise ValueError("missing response")
+    obj=json.loads(raw[raw.index(prefix)+len(prefix):raw.rindex(')')])
+    if obj.get('status')!='ok': raise ValueError("sheet unavailable")
+    tab=obj['table']
+    if [c.get('label') for c in tab['cols']]!=LIQ_HEADER: raise ValueError("header")
+    out=[]
+    for row in tab['rows']:
+        values=[c.get('v') if c else None for c in row['c']]
+        if len(values)!=len(LIQ_HEADER): raise ValueError("row")
+        d={"pair":values[0]}
+        for k,value in zip(LIQ_HEADER[1:],values[1:]):
+            v=float(value) if value is not None and value!="" else None
+            if v is not None and not math.isfinite(v): raise ValueError("nonfinite")
+            d[k]=v
+        if d["pair"] not in ("BTCUSDT","ETHUSDT") or d["minutes"] not in (5,15,60,240,1440):
+            raise ValueError("category")
+        if d["asof"] is None or not 0<=d["covered"]<=d["minutes"]:
+            raise ValueError("coverage")
+        out.append(d)
+    if len(out)!=10 or len({(r["pair"],r["minutes"]) for r in out})!=10:
+        raise ValueError("incomplete")
+    return dict(rows=out,updated=max(r["asof"] for r in out),source="Bybit USDT perpetual",status="ok")
+
 class API(BaseHTTPRequestHandler):
     def do_GET(self):
         global closed_cache,closed_until,predict_cache,predict_until
         global expires,cache,daily_cache,daily_until,direction_cache,direction_until
+        global liq_cache,liq_until
         if self.path=='/health': data=b'{}'
+        elif self.path=='/liquidation':
+            with liq_lock:
+                if time.time()>=liq_until:
+                    try:
+                        liq_cache=read_liquidation()
+                        liq_until=time.time()+150
+                    except Exception as err:
+                        print('LIQ_V1_API',type(err).__name__,flush=True)
+                        liq_until=time.time()+30
+                        if liq_cache: liq_cache=dict(liq_cache,status='stale')
+                data=json.dumps(liq_cache or {'status':'waiting','rows':[]},allow_nan=False).encode()
         elif self.path=='/waves': data=waves.data()
         elif self.path=='/elliott-stocks': data=elliott_stocks.data()
         elif self.path=='/ai-predict':
