@@ -1,5 +1,5 @@
 {
-  "source": "ef0243b2144f014e54f4b8ebe4cf78b7e0d083d4",
+  "source": "d75f1e9ab01985f627d494bd2fb6ccee151ae64d",
   "timezone": "Europe/Istanbul",
   "rules": [
     {
@@ -733,5 +733,6 @@
     "newGroupMinSamples": 5,
     "asOf": "2026-12-25T19:30:00Z",
     "method": "pooled historical +1% TP; not per-rule or future rate"
-  }
+  },
+  "hammerEnabled": false
 }
