@@ -402,6 +402,7 @@ def step():
                             candidate = entries.morning_candidate(
                                 ident, symbol, tf, name, now / 1000, anchor / 1000)
                             candidate["btc_signal_bar"] = (decision or {}).get("close_ms")
+                            candidate["signal_price"] = entry
                             entries.offer(candidate, time.time())
                         except Exception as exc:
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
