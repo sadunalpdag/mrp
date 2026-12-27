@@ -503,9 +503,10 @@ def step():
                         except Exception as exc:
                             LOG.warning("Bull entry notification failed: %s",type(exc).__name__)
                     print("[BULL PATTERN NEW] %s %s %s saved=%s status=%s position=%r" % (sym,tf,kind,ident,status,position),flush=True)
-                    legacy._telegram("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
-                        "Durum: %s | Konum: %s\nAlt: %s | Üst: %s" %
-                        (sym,tf,kind,status,position,lower,upper))
+                    legacy._telegram(("🚩 YENİ SANAL FORMASYON\n%s %s %s\n"
+                        "Durum: %s | Konum: %s\nAlt: %s | Üst: %s\n" %
+                        (sym,tf,kind,status,position,lower,upper)) +
+                        bull_entry.format_limit_prices(obj["entry"]))
             except cb_scan.QuotaDeferred as exc:
                 print("[BULL PATTERN QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
                 break
