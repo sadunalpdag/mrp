@@ -22,6 +22,8 @@ MORNING_STAR_15M_REAL_TRADING_ENABLED = 1
 MORNING_STAR_15M_TR = timezone(timedelta(hours=3))
 BULL_BOUNCE_STRATEGY = "BULL_BOUNCE_LIVE_V1"
 BULL_BOUNCE_REAL_TRADING_ENABLED = True
+# Keep the historical research filter available; no new real Hammer entries.
+HAMMER_REAL_TRADING_ENABLED = False
 FRESH_SECONDS = 120
 _SUBMITTER = None
 
@@ -35,7 +37,8 @@ def strategy_enabled(record):
     if strategy == BULL_BOUNCE_STRATEGY:
         return BULL_BOUNCE_REAL_TRADING_ENABLED is True
     if strategy == v2.VERSION:
-        return v2.group(record.get("pattern")) in ("Bull", "Hammer")
+        group = v2.group(record.get("pattern"))
+        return group == "Bull" or (group == "Hammer" and HAMMER_REAL_TRADING_ENABLED is True)
     if strategy == BYBIT25:
         return BYBIT25_ENABLED is True
     if strategy == BULL_1H_STRATEGY:
@@ -209,6 +212,8 @@ def fraction(record, now):
             return None
         return Decimal(1)/divisor
     if isinstance(record,dict) and record.get("strategy")==v2.VERSION:
+        if not strategy_enabled(record):
+            return None
         return v2.fraction(record,now,virtual.at(int(now*1000)))
     if _btc_block(record):
         return None

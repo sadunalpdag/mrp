@@ -392,7 +392,8 @@ def step():
                     if name == "Hammer" and selected:
                         try:
                             import bull_pattern_entry_policy as entries
-                            entries.offer(filters.candidate(ident,symbol,name,tf,"confirmed",None,now/1000,decision,eth_meta,anchor/1000), time.time())
+                            if entries.HAMMER_REAL_TRADING_ENABLED is True:
+                                entries.offer(filters.candidate(ident,symbol,name,tf,"confirmed",None,now/1000,decision,eth_meta,anchor/1000), time.time())
                         except Exception as exc:
                             LOG.warning("Hammer candidate skipped: %s",type(exc).__name__)
                     if tf in ("1h","15m") and name == "Morning Star":
