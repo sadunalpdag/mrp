@@ -4,6 +4,8 @@ import formation_filters_v2 as v2
 import time
 import math
 import re
+import queue
+import threading
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 
@@ -26,6 +28,60 @@ BULL_BOUNCE_REAL_TRADING_ENABLED = True
 HAMMER_REAL_TRADING_ENABLED = False
 FRESH_SECONDS = 120
 _SUBMITTER = None
+
+
+# Informational only: no exchange queries or dependency on order acceptance.
+_NOTICE_QUEUE = queue.Queue(maxsize=128)
+_NOTICE_LOCK = threading.Lock()
+_NOTICE_THREAD = None
+
+
+def format_limit_prices(reference):
+    try:
+        price = Decimal(str(reference))
+        if not price.is_finite() or price <= 0:
+            raise ValueError("invalid reference")
+    except (ArithmeticError, TypeError, ValueError):
+        return "Sinyal fiyatı: —\n%0,5 altı alış: hesaplanamadı (fiyat yok)"
+    def fmt(value):
+        s = format(value, "f")
+        return s.rstrip("0").rstrip(".") if "." in s else s
+    return ("Sinyal fiyatı: " + fmt(price) +
+            "\n%0,5 altı alış: " + fmt(price * Decimal("0.995")) +
+            "\nHesaplanan seviye; gerçek emir fiyatı borsa adımına yuvarlanır.")
+
+
+def limit_signal_message(symbol, pattern, tf, reference, queued):
+    status = ("Aday emir kuyruğuna alındı; dolum teyidi değil." if queued is True
+              else "Otomatik kuyruk onayı yok; fiyat bilgi amaçlı.")
+    return ("🔔 %s | %s | %s\n%s\n%s" %
+            (symbol, pattern, tf, format_limit_prices(reference), status))
+
+
+def _notice_worker():
+    while True:
+        message = _NOTICE_QUEUE.get()
+        try:
+            from bull_flag_paper import _telegram
+            _telegram(message)
+        except Exception as exc:
+            print("[BULL LIMIT NOTICE ERR] " + type(exc).__name__, flush=True)
+        finally:
+            _NOTICE_QUEUE.task_done()
+
+
+def notify_limit_signal(symbol, pattern, tf, reference, queued):
+    # Keep the scanner and live submit path independent of Telegram latency.
+    global _NOTICE_THREAD
+    with _NOTICE_LOCK:
+        if _NOTICE_THREAD is None or not _NOTICE_THREAD.is_alive():
+            _NOTICE_THREAD = threading.Thread(target=_notice_worker,
+                                               name="bull-limit-telegram", daemon=True)
+            _NOTICE_THREAD.start()
+    try:
+        _NOTICE_QUEUE.put_nowait(limit_signal_message(symbol, pattern, tf, reference, queued))
+    except queue.Full:
+        print("[BULL LIMIT NOTICE] queue full; notification skipped", flush=True)
 
 
 def enabled():
