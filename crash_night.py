@@ -120,6 +120,38 @@ def market_plan(record, info, position_usdt, tp_pct='0.01'):
     return p
 
 
+BULL_LIMIT_OFFSET = D('0.005')
+
+def bull_limit_strategy(record):
+    strategy = record.get('strategy')
+    return (strategy in (bull_entry.STRATEGY, bull_entry.BULL_1H_STRATEGY,
+                         bull_entry.BULL_BOUNCE_STRATEGY, bull_entry.MORNING_STAR_STRATEGY,
+                         bull_entry.MORNING_STAR_15M_STRATEGY)
+            or (strategy == bull_entry.v2.VERSION and bull_entry.v2.group(record.get('pattern')) == 'Bull'))
+
+
+def bull_limit_plan(record, info, position_usdt, tick_size, best_ask):
+    # A missing reference must never silently turn a limit signal into a market BUY.
+    raw = record.get('opening') if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY else record.get('signal_price')
+    # Dormant legacy Bull routes do not supply a historical reference; use their
+    # first executable quote if they are explicitly enabled again later.
+    if raw is None and record.get('strategy') in (bull_entry.STRATEGY, bull_entry.BULL_1H_STRATEGY):
+        raw = best_ask
+    try:
+        reference = D(str(raw))
+        if not reference.is_finite() or reference <= 0:
+            raise ValueError('BULL_SIGNAL_PRICE_MISSING')
+    except (ArithmeticError, TypeError, ValueError):
+        raise ValueError('BULL_SIGNAL_PRICE_MISSING')
+    price = rounded(reference * (D('1') - BULL_LIMIT_OFFSET), tick_size)
+    if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY and price <= D(str(record['pullback_low'])):
+        raise ValueError('BULL_BOUNCE_LIMIT_BELOW_SUPPORT')
+    p = plan(dict(record, entry=str(price), tp=str(price * D('1.01'))), info, position_usdt)
+    p['entry_kind'] = 'GTC'
+    p['bull_tp_tick_size'] = str(tick_size)
+    return p, reference
+
+
 def verified_fill_price(entry):
     """Use only the exchange's reported average or cumulative quote / fill."""
     for key in ('avgPrice', 'cumQuote'):
@@ -1668,6 +1700,8 @@ class NightExecutor:
         sid, symbol = record.get('signal_id'), record.get('symbol')
         is_bull = record.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION)
         is_st25 = record.get('strategy') == bull_entry.BYBIT25
+        is_bull_limit = bull_limit_strategy(record)
+        signal_reference = None
         crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
             crash_gate if crash_gate else
@@ -1742,9 +1776,18 @@ class NightExecutor:
                 if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY and best_ask <= D(str(record['pullback_low'])):
                     self.entry_skip(symbol,'BULL_BOUNCE_SUPPORT_INVALIDATED')
                     return
-                limit_price = rounded(best_ask, tick_size, True)
-                p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
-                p['bull_tp_tick_size'] = str(tick_size)
+                if is_bull_limit:
+                    try:
+                        p, signal_reference = bull_limit_plan(record, info, target_usdt, tick_size, best_ask)
+                    except ValueError as error:
+                        if str(error) in ('BULL_SIGNAL_PRICE_MISSING', 'BULL_BOUNCE_LIMIT_BELOW_SUPPORT'):
+                            self.entry_skip(symbol, str(error))
+                            return
+                        raise
+                else:
+                    limit_price = rounded(best_ask, tick_size, True)
+                    p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
+                    p['bull_tp_tick_size'] = str(tick_size)
             else:
                 p = plan(record, info, target_usdt, tp_pct=tp_pct)
                 position_side = self.broker.preflight(symbol)
@@ -1845,7 +1888,10 @@ class NightExecutor:
             if record['strategy'] == bull_entry.v2.VERSION:
                 order.update(pattern=record['pattern'], tf=record['tf'], btc_context=record.get('btc_context'),
                              eth_context=record.get('eth_context'), signal_at=record['created_at'])
-            p['entry_kind'] = 'MARKET'
+            if is_bull_limit:
+                order.update(bull_signal_price=str(signal_reference), bull_entry_offset_pct='0.5')
+                self.log(f'[BULL LIMIT V1] {symbol}; signal={signal_reference}; limit={p["price"]}; offset_pct=0.5; ttl_s={ENTRY_TTL_SECONDS}')
+            p['entry_kind'] = order['entry_kind']
         self.state['orders'][sid] = order
         self.save()  # Persist before POST; unknown responses are never blindly retried.
         self.log(f'[{"BULL" if is_bull else "CRASH"} RISK SIZING] {symbol}; flags={"n/a" if is_bull else str(risk_count)+"/4"}; '
@@ -2050,8 +2096,10 @@ class NightExecutor:
                 if order.get('entry_kind') != 'MARKET' and order.get('strategy') in (bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY, bull_entry.BULL_1H_STRATEGY, bull_entry.BYBIT25, bull_entry.v2.VERSION):
                     # Fill-based +1% TP; never lower protection on invalid fill data.
                     try:
-                        avg = D(str(entry.get('avgPrice')))
-                        if avg.is_finite() and 0 < avg <= D(order['price']):
+                        avg = (verified_fill_price(entry) if order.get('bull_entry_offset_pct') == '0.5'
+                               else D(str(entry.get('avgPrice'))))
+                        if avg is not None and avg.is_finite() and 0 < avg <= D(order['price']):
+                            order['entry_avg_price'] = str(avg)
                             order['tp'] = str(rounded(avg * D('1.01'), order['bull_tp_tick_size'], True))
                     except (ValueError, ArithmeticError, TypeError, KeyError):
                         pass
