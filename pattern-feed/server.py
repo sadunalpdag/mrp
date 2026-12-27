@@ -127,7 +127,7 @@ AI_HEADER=["pair","tf","model","slots","available","signals","direction_hit","di
           "latest_target","latest_stop","latest_utc","study_start","study_end","updated",
           "requests_today","tokens_today","api_model","prompt_version","gap_n"]
 def read_elliott_ai_sheet():
-    args=urlencode(dict(tqx='out:json',sheet='Elliott AI Compare',range='A1:AJ25',headers='1'))
+    args=urlencode(dict(tqx='out:json',sheet='Elliott AI Compare',range='A1:AJ49',headers='1'))
     url='https://docs.google.com/spreadsheets/d/'+os.environ['SOURCE_ID']+'/gviz/tq?'+args
     with urlopen(url,timeout=15) as r:
         raw=r.read(200001).decode('utf-8')
@@ -142,11 +142,15 @@ def read_elliott_ai_sheet():
     records=[]
     for row in tab['rows']:
         cells=[c.get('v') if c else None for c in row['c']]
+        if not any(c is not None for c in cells):continue
         d=dict(zip(AI_HEADER,cells))
-        if d.get('pair') not in ('BTCUSDT','ETHUSDT') or d.get('tf') not in ('15m','1h','4h','1d') or d.get('model') not in ('V2','Gemini','Hybrid'):
+        if d.get('pair') not in ('BTCUSDT','ETHUSDT') or d.get('tf') not in ('15m','1h','4h','1d') or d.get('model') not in ('V2','Gemini','Hybrid','V2 New','Gemini Lite','Hybrid V2'):
             raise ValueError("invalid category")
         records.append(d)
-    if len(records)!=24 or len({(d['pair'],d['tf'],d['model']) for d in records})!=24:
+    keys={(d['pair'],d['tf'],d['model']) for d in records}
+    legacy={(p,f,m) for p in ('BTCUSDT','ETHUSDT') for f in ('15m','1h','4h','1d') for m in ('V2','Gemini','Hybrid')}
+    revised={(p,f,m) for p in ('BTCUSDT','ETHUSDT') for f in ('15m','1h','4h','1d') for m in ('V2 New','Gemini Lite','Hybrid V2')}
+    if len(records)!=len(keys) or keys not in (legacy,legacy|revised):
         raise ValueError("incomplete report")
     return {"rows":records,"updated":max(d["updated"] for d in records),"status":"ok"}
 

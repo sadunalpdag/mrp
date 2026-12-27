@@ -121,11 +121,11 @@
 </section>
 <section id="elliottAi" hidden>
 <h2>Elliott Wave · AI Karşılaştırma</h2>
-<p>Yalnızca sanal · V2 aynı klasik algoritmanın ayrı test kopyası; Gemini bağımsız aday seçer; hibrit iki yön uyuştuğunda V2 hedefini kullanır. 20 gün yeni tahmin, ardından 72 saat izleme. Giriş referansı sinyal mumunun teorik kapanış fiyatıdır; gerçek dolum değildir.</p>
+<p>Yalnızca sanal · Yeni test: V2 değişmedi; Gemini Lite kısa veriyle bağımsız aday seçer. Hibrit V2, Gemini hedefini ST/STMA ve 3 mum momentumuyla (3'te 2 uyum) doğrular. Eski test ayrı korunur. 20 günlük çalışma, ardından 72 saat izleme. Giriş referansı sinyal mumunun teorik kapanış fiyatıdır; gerçek dolum değildir.</p>
 <p id="aiInfo" aria-live="polite">Veri bekleniyor…</p>
 <div class="ai-controls"><label>Coin<select id="aiPair"><option>BTCUSDT</option><option>ETHUSDT</option></select></label><label>Periyot<select id="aiTf"><option value="15m">15 dakika</option><option value="1h">1 saat</option><option value="4h">4 saat</option><option value="1d">1 gün</option></select></label></div>
-<div class="ai-scroll"><table id="aiTable"><thead><tr><th>Ölçüm</th><th>V2</th><th>Gemini</th><th>Hibrit</th></tr></thead><tbody></tbody></table></div>
-<p>TP: seçilen yönde %1 fiyat hareketi, komisyon/kaldıraç yok. Yön: 8 saatteki kapanış. Fibonacci: hedef veya geçersizlik ilk dokunuşu, 72 saat; aynı mumda ikisi belirsiz. TP izlemesi geçersizlikten sonra da sürer. Ortak örnek: V2 ve Gemini'nin aynı kapanışta yön verdiği tahminler; hibrit bu örneklerin yön uyuşan alt kümesidir. Yeşil ≥%90, sarı ≥%80, kırmızı diğer; 5'ten az sonuç gri.</p>
+<label>Karşılaştırma grubu <select id="aiCohort"><option value="new">Yeni test</option><option value="old">Eski test</option></select></label><div class="ai-scroll"><table id="aiTable"><thead><tr><th>Ölçüm</th><th>V2</th><th>Gemini</th><th>Hibrit</th></tr></thead><tbody></tbody></table></div>
+<p>TP: seçilen yönde %1 fiyat hareketi, komisyon/kaldıraç yok. Yön: 8 saatteki kapanış. Fibonacci: hedef veya geçersizlik ilk dokunuşu, 72 saat; aynı mumda ikisi belirsiz. TP izlemesi geçersizlikten sonra da sürer. Ortak örnek: aynı grupta V2 ve Gemini'nin aynı kapanışta yön verdiği tahminler. Hibritin ortak sonucu bu zamanların kendi sinyal verdiği alt kümesidir. Yeşil ≥%90, sarı ≥%80, kırmızı diğer; 5'ten az sonuç gri.</p>
 <h3>Son sabit tahminler</h3><div class="ai-latest" id="aiLatest"></div>
 </section>
 <section id="bouncePanel" hidden>
@@ -1024,7 +1024,7 @@ refresh();setInterval(refresh,120000);window.addEventListener('hashchange',refre
 })()</script>
 <script>
 (()=>{
-const panel=document.querySelector('#elliottAi'),info=document.querySelector('#aiInfo'),tbody=document.querySelector('#aiTable tbody'),latest=document.querySelector('#aiLatest'),pair=document.querySelector('#aiPair'),tf=document.querySelector('#aiTf');
+const panel=document.querySelector('#elliottAi'),info=document.querySelector('#aiInfo'),tbody=document.querySelector('#aiTable tbody'),latest=document.querySelector('#aiLatest'),pair=document.querySelector('#aiPair'),tf=document.querySelector('#aiTf'),cohort=document.querySelector('#aiCohort'),thead=document.querySelector('#aiTable thead tr');
 let rows=[],busy=false;
 const fmt=n=>Number(n).toLocaleString('tr-TR',{maximumFractionDigits:4});
 const stamp=t=>t?new Date(Number(t)*1000).toLocaleString('tr-TR',{timeZone:'Europe/Istanbul'}):'—';
@@ -1034,7 +1034,11 @@ function metric(tr,n,d){
  const p=100*n/d;cell(tr,'%'+p.toFixed(1).replace('.',',')+' · '+n+'/'+d,d<5?'ai-neutral':p>=90?'ai-good':p>=80?'ai-mid':'ai-bad');
 }
 function render(){
- tbody.replaceChildren();latest.replaceChildren();const models=['V2','Gemini','Hybrid'];
+ tbody.replaceChildren();latest.replaceChildren();
+ const hasNew=rows.some(r=>r.model==='V2 New');cohort.options[0].disabled=!hasNew;if(!hasNew)cohort.value='old';
+ const revised=hasNew&&cohort.value==='new',models=revised?['V2 New','Gemini Lite','Hybrid V2']:['V2','Gemini','Hybrid'];
+ const labels=revised?['Ölçüm','V2','Gemini Lite','Hibrit V2']:['Ölçüm','V2','Gemini','Hibrit eski'];
+ thead.replaceChildren(...labels.map(label=>{const th=document.createElement('th');th.textContent=label;return th}));
  const selected=models.map(m=>rows.find(r=>r.pair===pair.value&&r.tf===tf.value&&r.model===m));
  if(selected.some(r=>!r))return;
  const d=selected[0];
@@ -1049,7 +1053,7 @@ function render(){
  }
  for(const r of selected){
   const card=document.createElement('article'),title=document.createElement('b'),desc=document.createElement('small');
-  title.textContent=r.model==='Hybrid'?'Hibrit':r.model;card.append(title);
+  title.textContent=({'Hybrid':'Hibrit eski','Hybrid V2':'Hibrit V2','V2 New':'V2'})[r.model]||r.model;card.append(title);
   desc.textContent=r.latest_utc?('Dalga '+r.latest_wave+' · '+(r.latest_side===1?'Yukarı':'Aşağı')+' · '+stamp(r.latest_utc)):'Henüz yön sinyali yok';card.append(desc);
   if(r.latest_utc){const p=document.createElement('small');p.textContent='Hedef '+fmt(r.latest_target)+' · Geçersiz '+fmt(r.latest_stop);card.append(p);}
   latest.append(card);
@@ -1059,10 +1063,10 @@ async function refresh(){
  if(panel.hidden||document.hidden||busy)return;
  busy=true;
  try{const r=await fetch('https://mrp-pattern-feed.onrender.com/elliott-ai',{signal:AbortSignal.timeout(20000),credentials:'omit'});if(!r.ok)throw Error();
- const x=await r.json();if(!Array.isArray(x.rows)||x.rows.length!==24)throw Error();rows=x.rows;render();
+ const x=await r.json();if(!Array.isArray(x.rows)||![24,48].includes(x.rows.length))throw Error();const firstNew=x.rows.some(r=>r.model==='V2 New')&&!rows.some(r=>r.model==='V2 New');rows=x.rows;if(firstNew)cohort.value='new';render();
  }catch{if(!rows.length)info.textContent='İlk sanal karşılaştırma kayıtları bekleniyor.';else info.textContent='Son kayıt gösteriliyor · güncel veri alınamadı.';}finally{busy=false;}
 }
-pair.addEventListener('change',render);tf.addEventListener('change',render);window.addEventListener('hashchange',refresh);document.addEventListener('visibilitychange',refresh);setInterval(refresh,60000);refresh();
+pair.addEventListener('change',render);tf.addEventListener('change',render);cohort.addEventListener('change',render);window.addEventListener('hashchange',refresh);document.addEventListener('visibilitychange',refresh);setInterval(refresh,60000);refresh();
 })()
 </script>
 
