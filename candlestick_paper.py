@@ -155,9 +155,7 @@ def _mark_live_tp(symbol, price, trade_ms):
                 "UPDATE signals SET state='TP_HIT', tp_ms=?, sheet_dirty=1 "
                 "WHERE id=? AND state='ACTIVE'", (trade_ms, r["id"]))
         db.commit()
-        for r in hits:
-            _notify(f"✅ CANDLESTICK SANAL TP %1\n{symbol} {r['pattern']} {r['tf']}\n"
-                    f"TP zamanı: {_ts(trade_ms)} | 8 saatlik analiz devam ediyor")
+        # Paper TP results remain recorded; no Telegram alert for a virtual fill.
         _sheet(db)
         return True
 
@@ -407,11 +405,7 @@ def step():
                             queued = entries.offer(candidate, time.time())
                         except Exception as exc:
                             LOG.warning("Morning Star candidate skipped: %s", type(exc).__name__)
-                        try:
-                            import bull_pattern_entry_policy as entries
-                            entries.notify_limit_signal(symbol, name, tf, entry, queued)
-                        except Exception as exc:
-                            LOG.warning("Morning Star limit notice skipped: %s", type(exc).__name__)
+                        # Candidate-only alerts suppressed; verified fills are reported by the executor.
                     # No Hammer or 8h result Telegram notifications.
             except cb_scan.QuotaDeferred as exc:
                 print("[CANDLESTICK QUOTA] tf=%s detail=%s" % (tf,str(exc)),flush=True)
