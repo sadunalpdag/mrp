@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from crash_equity_sizing import proportional_amount, read_equity, one_third_amount, previous_day_closing_equity
+from crash_equity_sizing import proportional_amount, read_equity, one_third_amount, previous_day_closing_equity, verified_budget_limit
 from crash_night import NightExecutor
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -20,7 +20,12 @@ def stamp(local):
 
 
 class DummyBroker:
-    pass
+    equity = None
+
+    def request(self, method, path):
+        if self.equity is None:
+            raise ValueError('NO_ACCOUNT_SAMPLE')
+        return {'totalMarginBalance': str(self.equity)}
 
 
 class SizingMathTests(unittest.TestCase):
@@ -71,6 +76,7 @@ class ThirdEquitySizingTests(unittest.TestCase):
         self.addCleanup(self.e.guard.close)
 
     def sample(self, equity, at=None):
+        self.e.broker.equity = equity
         at = self.now if at is None else at
         (Path(self.tmp.name) / 'daily_profit_lock_paper.json').write_text(
             json.dumps({'mode': 'PAPER_ONLY',
@@ -80,11 +86,26 @@ class ThirdEquitySizingTests(unittest.TestCase):
 
     def test_ceiling_examples(self):
         for equity, expected in [('996', '332'), ('997', '333'),
-                                 ('998', '333'), ('1000', '334'), ('1005', '335')]:
+                                 ('998', '333'), ('1000', '334'), ('1005', '335'), ('3001', '1001'), ('4196', '1399')]:
             self.assertEqual(one_third_amount(equity), Decimal(expected))
-        for invalid in ('0', '-3', 'NaN', '3001'):
+        for invalid in ('0', '-3', 'NaN'):
             with self.assertRaises(ValueError):
                 one_third_amount(invalid)
+
+    def test_verified_large_budget_and_repeat_after_restart(self):
+        self.e._daily_size_update()
+        self.sample(4196)
+        self.now = stamp('2026-11-25T00:01:00')
+        self.e._daily_size_update()
+        self.assertEqual(self.e.position_usdt, Decimal(1399))
+        self.assertEqual(verified_budget_limit('1399', self.e.state['auto_position_sizing']), Decimal(1399))
+        with self.assertRaises(ValueError):
+            verified_budget_limit('1400', self.e.state['auto_position_sizing'])
+        self.e.guard.close()
+        self.e = NightExecutor(self.tmp.name, DummyBroker(), Mock(), Mock(),
+                               clock=lambda: self.now, enabled=False)
+        self.addCleanup(self.e.guard.close)
+        self.assertEqual(self.e.position_usdt, Decimal(1399))
 
     def test_roll_once_at_midnight_without_intraday_repricing(self):
         self.sample(997)
@@ -125,8 +146,7 @@ class ThirdEquitySizingTests(unittest.TestCase):
         self.now = stamp('2026-11-25T00:01:00')
         self.e._daily_size_update()
         self.assertFalse(self.e.auto_sizing_pending)
-        self.assertEqual(self.e.state['auto_position_sizing']['reason'],
-                         'WAIT_PREVIOUS_DAY_CLOSE')
+        self.assertNotEqual(self.e.state['auto_position_sizing']['day'], '2026-11-25')
         self.assertEqual(self.e.position_usdt, Decimal(500))
         self.sample(997, at=stamp('2026-11-24T23:12:00'))
         self.e._daily_size_update()

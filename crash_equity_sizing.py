@@ -65,8 +65,23 @@ def one_third_amount(equity):
     Never silently clamp a higher equity value to an unrelated order size.
     """
     value = (decimal(equity) / Decimal("3")).to_integral_value(rounding=ROUND_CEILING)
-    if not MIN_USDT <= value <= MAX_USDT:
+    if value < MIN_USDT:
         raise ValueError("EQUITY_THIRD_OUT_OF_BOUNDS")
+    return value
+
+
+def verified_budget_limit(amount, sizing):
+    """Keep the old manual ceiling; authorize a larger saved budget only
+    when it exactly matches a recorded one-third equity calculation."""
+    value = decimal(amount)
+    if value <= MAX_USDT:
+        return MAX_USDT
+    if not isinstance(sizing, dict):
+        raise ValueError("UNVERIFIED_LARGE_AUTO_BUDGET")
+    if (value != one_third_amount(sizing.get("baseline_equity"))
+            or value != decimal(sizing.get("last_amount"))
+            or not sizing.get("baseline_at")):
+        raise ValueError("UNVERIFIED_LARGE_AUTO_BUDGET")
     return value
 
 

@@ -16,6 +16,8 @@ import bull_pattern_entry_policy as bull_entry
 from datetime import datetime
 from decimal import Decimal, ROUND_DOWN, ROUND_UP, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
+from weekend_entry_pause import entry_paused, request_paused, WEEKEND_BLOCK_REASON
+from crash_equity_sizing import verified_budget_limit
 
 ZONE = ZoneInfo('Europe/Paris')
 D = Decimal
@@ -67,7 +69,7 @@ def rounded(value, step, up=False):
         rounding=ROUND_UP if up else ROUND_DOWN)*D(str(step))
 
 
-def plan(record, info, position_usdt='50', tp_pct='0.01'):
+def plan(record, info, position_usdt='50', tp_pct='0.01', max_budget=1000):
     if info.get('status') != 'TRADING' or info.get('contractType') != 'PERPETUAL':
         raise ValueError('SYMBOL_NOT_TRADING_PERPETUAL')
     filters = {f['filterType']: f for f in info['filters']}
@@ -88,7 +90,7 @@ def plan(record, info, position_usdt='50', tp_pct='0.01'):
         if price < D(pf['minPrice']) or price > D(pf['maxPrice']):
             raise ValueError('PRICE_FILTER')
     budget = D(str(position_usdt))
-    if not budget.is_finite() or not 0 < budget <= 1000:
+    if not budget.is_finite() or not 0 < budget <= D(str(max_budget)):
         raise ValueError('INVALID_POSITION_USDT')
     qty = rounded(budget/entry, lot['stepSize'])
     if qty < D(lot['minQty']) or qty > D(lot['maxQty']) or qty <= 0:
@@ -99,9 +101,9 @@ def plan(record, info, position_usdt='50', tp_pct='0.01'):
     return {'price': str(entry), 'tp': str(tp), 'quantity': str(qty)}
 
 
-def market_plan(record, info, position_usdt, tp_pct='0.01'):
+def market_plan(record, info, position_usdt, tp_pct='0.01', max_budget=1000):
     """Size a market BUY from a reference quote, not a limit-price promise."""
-    p = plan(record, info, position_usdt, tp_pct)
+    p = plan(record, info, position_usdt, tp_pct, max_budget=max_budget)
     filters = {f['filterType']: f for f in info['filters']}
     market, limit = filters['MARKET_LOT_SIZE'], filters['LOT_SIZE']
     steps = [D(str(f['stepSize'])) for f in (market, limit)]
@@ -130,7 +132,7 @@ def bull_limit_strategy(record):
             or (strategy == bull_entry.v2.VERSION and bull_entry.v2.group(record.get('pattern')) == 'Bull'))
 
 
-def bull_limit_plan(record, info, position_usdt, tick_size, best_ask):
+def bull_limit_plan(record, info, position_usdt, tick_size, best_ask, max_budget=1000):
     # A missing reference must never silently turn a limit signal into a market BUY.
     raw = record.get('opening') if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY else record.get('signal_price')
     # Dormant legacy Bull routes do not supply a historical reference; use their
@@ -146,7 +148,7 @@ def bull_limit_plan(record, info, position_usdt, tick_size, best_ask):
     price = rounded(reference * (D('1') - BULL_LIMIT_OFFSET), tick_size)
     if record.get('strategy') == bull_entry.BULL_BOUNCE_STRATEGY and price <= D(str(record['pullback_low'])):
         raise ValueError('BULL_BOUNCE_LIMIT_BELOW_SUPPORT')
-    p = plan(dict(record, entry=str(price), tp=str(price * D('1.01'))), info, position_usdt)
+    p = plan(dict(record, entry=str(price), tp=str(price * D('1.01'))), info, position_usdt, max_budget=max_budget)
     p['entry_kind'] = 'GTC'
     p['bull_tp_tick_size'] = str(tick_size)
     return p, reference
@@ -239,6 +241,8 @@ class BinanceBroker:
             raise BrokerError('-1003', not_sent=True)
         from crash_rest_budget import BUDGET, RateDeferred, estimated_weight, priority_for
         params = dict(params or {})
+        if request_paused(method, path, params):
+            raise BrokerError(WEEKEND_BLOCK_REASON, deferred_reason=WEEKEND_BLOCK_REASON, not_sent=True)
         # Reserve before signing or sending. Local deferrals NEVER issue a
         # Binance request and NEVER masquerade as a successful BUY/TP.
         if budget_priority not in (None, 'protect'):
@@ -581,11 +585,16 @@ class NightExecutor:
             self.save()
         self.next_auto_sizing_check = 0
         self.auto_sizing_pending = False
+        try:
+            budget_limit = verified_budget_limit(self.position_usdt, sizing)
+        except (ValueError, ArithmeticError):
+            self.guard.close()
+            raise ValueError('INVALID_TRADE_SETTINGS') from None
         if (not 1 <= self.max_symbols <= MAX_CONFIGURABLE_ENTRIES_OR_SYMBOLS
                 or not 1 <= self.max_daily <= MAX_CONFIGURABLE_ENTRIES_OR_SYMBOLS
                 or not 1 <= self.max_open_positions <= MAX_CONFIGURABLE_ENTRIES_OR_SYMBOLS
                 or not 1 <= self.max_pending_entries <= MAX_CONFIGURABLE_ENTRIES_OR_SYMBOLS
-                or not self.position_usdt.is_finite() or not 1 <= self.position_usdt <= 1000):
+                or not self.position_usdt.is_finite() or not 1 <= self.position_usdt <= budget_limit):
             self.guard.close()
             raise ValueError('INVALID_TRADE_SETTINGS')
         self.manual_tp_enabled = manual_tp
@@ -734,6 +743,8 @@ class NightExecutor:
             if on and os.getenv('CRASH_AUTO_POSITION_SIZING_ENABLED', '0') != '1':
                 return '⚠️ Otomatik sermaye oranı Render ayarında henüz yetkili değil.'
             state = self.state.setdefault('auto_position_sizing', {})
+            if on and self.position_usdt > D('1000'):
+                return '✅ Sermayenin üçte biri kuralı zaten açık; doğrulanmış günlük tutar korunuyor.'
             if on:
                 state.update(enabled=True, day=None, baseline_equity=None,
                              last_amount=str(self.position_usdt),
@@ -1663,6 +1674,9 @@ class NightExecutor:
 
     def submit(self, record, observed_at):
         symbol = record.get('symbol', 'UNKNOWN')
+        if entry_paused(self.clock()):
+            self.entry_skip(symbol, WEEKEND_BLOCK_REASON)
+            return False
         # Crash-only gate; Bull formation entries are unaffected.
         if record.get('strategy') not in (
                 bull_entry.STRATEGY, bull_entry.MORNING_STAR_STRATEGY, bull_entry.MORNING_STAR_15M_STRATEGY, bull_entry.BULL_BOUNCE_STRATEGY,
@@ -1716,6 +1730,7 @@ class NightExecutor:
         signal_reference = None
         crash_gate = None if is_bull else crash_entry_gate(record, now)
         reason = (
+            WEEKEND_BLOCK_REASON if entry_paused(now) else
             crash_gate if crash_gate else
             'PROFIT_TARGET_LOCK' if self.profit_lock.entries_blocked() else
             'PROFIT_CLOSING_SYMBOL' if symbol in self.profit_lock.closing_symbols() else
@@ -1748,6 +1763,11 @@ class NightExecutor:
                             else 'RISK_BLOCKED')
             return
         configured_usdt = self.position_usdt
+        try:
+            max_budget = verified_budget_limit(configured_usdt, self.state.get('auto_position_sizing'))
+        except (ValueError, ArithmeticError):
+            self.entry_skip(symbol, 'UNVERIFIED_LARGE_AUTO_BUDGET')
+            return
         target_usdt = configured_usdt * D(str(fraction))
         # Whole-USDT budgets use ceiling, including half-size/30% risk tiers.
         # Existing trades and static-sized strategy remain unchanged.
@@ -1790,7 +1810,7 @@ class NightExecutor:
                     return
                 if is_bull_limit:
                     try:
-                        p, signal_reference = bull_limit_plan(record, info, target_usdt, tick_size, best_ask)
+                        p, signal_reference = bull_limit_plan(record, info, target_usdt, tick_size, best_ask, max_budget=max_budget)
                     except ValueError as error:
                         if str(error) in ('BULL_SIGNAL_PRICE_MISSING', 'BULL_BOUNCE_LIMIT_BELOW_SUPPORT'):
                             self.entry_skip(symbol, str(error))
@@ -1798,10 +1818,10 @@ class NightExecutor:
                         raise
                 else:
                     limit_price = rounded(best_ask, tick_size, True)
-                    p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct)
+                    p = market_plan(dict(record, entry=str(limit_price), tp=str(limit_price * D('1.01'))), info, target_usdt, tp_pct=tp_pct, max_budget=max_budget)
                     p['bull_tp_tick_size'] = str(tick_size)
             else:
-                p = plan(record, info, target_usdt, tp_pct=tp_pct)
+                p = plan(record, info, target_usdt, tp_pct=tp_pct, max_budget=max_budget)
                 position_side = self.broker.preflight(symbol)
             p['position_side'] = position_side if position_side in ('BOTH', 'LONG') else 'BOTH'
         except Exception as error:
@@ -1913,7 +1933,7 @@ class NightExecutor:
                  f'estimated_notional_usdt={order["risk_effective_notional_usdt"]}')
         final_now = self.clock()
         crash_gate = None if is_bull else crash_entry_gate(record, final_now)
-        if (crash_gate or self.profit_lock.entries_blocked() or not self.enabled.is_set()
+        if (entry_paused(final_now) or crash_gate or self.profit_lock.entries_blocked() or not self.enabled.is_set()
                 or (is_st25 and (self.state['halt'] or self.position_usdt != configured_usdt or symbol in self.profit_lock.closing_symbols()))
                 or (is_bull and (not bull_entry.strategy_enabled(record) or bull_entry.fraction(record, self.clock()) is None))
                 or (not is_bull and (not 0 <= final_now-observed_at <= 120
@@ -1923,7 +1943,9 @@ class NightExecutor:
             order['phase'] = 'NO_FILL'
             order['entry_never_sent'] = True
             self.save()
-            if not is_bull:
+            if entry_paused(final_now):
+                self.entry_skip(symbol, WEEKEND_BLOCK_REASON)
+            elif not is_bull:
                 self.entry_skip(symbol, crash_gate or 'PRECHECK_CHANGED')
             return
         try:

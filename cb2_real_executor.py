@@ -13,6 +13,7 @@ import threading
 import time
 from decimal import Decimal, ROUND_UP
 from pathlib import Path
+from weekend_entry_pause import entry_paused, WEEKEND_BLOCK_REASON
 
 from cb2_real_order_gateway import (PreflightBlocked, read_crash_snapshot,
                                     validate_fresh_momentum, plan_ask_limit)
@@ -80,6 +81,9 @@ class Executor:
 
     def enqueue(self, item):
         with self.lock:
+            if entry_paused(self.clock()):
+                LOG.info("[%s] CB2 new real entry blocked", WEEKEND_BLOCK_REASON)
+                return False
             if os.getenv("CB2_REAL_TRADING_ENABLED", "0") != "1":
                 return False
             ident = str(item.get("id", ""))
@@ -117,6 +121,8 @@ class Executor:
 
     def _fresh_entry(self, rec):
         now = self.clock()
+        if entry_paused(now):
+            raise PreflightBlocked(WEEKEND_BLOCK_REASON)
         validate_fresh_momentum(rec, now)
         snapshot = read_crash_snapshot(self.crash_directory, now)
         if self.state["halt"] or any(x.get("blocking") for x in self.state["outbox"]):
@@ -143,7 +149,7 @@ class Executor:
         if not isinstance(quote, dict) or quote.get("symbol") != symbol:
             raise PreflightBlocked("BINANCE_ASK_MISSING")
         proposed = plan_ask_limit(symbol, quote.get("askPrice"), info,
-                                  snapshot["amount_usdt"])
+                                  snapshot["amount_usdt"], max_budget=snapshot["amount_limit"])
         if not 0 <= self.clock() - rec["created_at"] <= 120:
             raise PreflightBlocked("SIGNAL_EXPIRED_AFTER_PREFLIGHT")
         proposed["position_side"] = side
@@ -165,6 +171,10 @@ class Executor:
             self._alert("🧪 CB2 SANAL TAKİP | " + symbol +
                         "\nGerçek LIMIT BUY açılmadı: " + reason, blocking=False)
             return
+        if entry_paused(self.clock()):
+            rec.update(phase="BLOCKED", reason=WEEKEND_BLOCK_REASON, entry_never_sent=True)
+            self._save()
+            return
         # Unique persisted client ID and intent BEFORE any POST.
         rec.update(phase="ENTRY_UNKNOWN", plan=plan, submitted_at=self.clock(),
                    price=plan["price"], quantity=plan["quantity"],
@@ -176,7 +186,8 @@ class Executor:
             from crash_night import BrokerError
             if isinstance(exc, BrokerError) and exc.not_sent:
                 rec.update(phase="NO_FILL", entry_never_sent=True,
-                           reason="BUY_NOT_SENT_RATE_LIMIT")
+                           reason=(WEEKEND_BLOCK_REASON if exc.deferred_reason == WEEKEND_BLOCK_REASON
+                                   else "BUY_NOT_SENT_RATE_LIMIT"))
                 self._save()
                 self._alert("🧪 CB2 SANAL TAKİP | " + symbol +
                             "\nBinance koruması: gerçek BUY isteği gönderilmedi.")

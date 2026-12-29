@@ -9036,6 +9036,10 @@ def parse_iso_to_timestamp(iso_str):
         return 0
 
 def _signed_request(m,path,payload):
+    from weekend_entry_pause import request_paused, WEEKEND_BLOCK_REASON
+    if request_paused(m, path, payload):
+        log(f"[{WEEKEND_BLOCK_REASON}] new real order not sent")
+        raise RuntimeError(WEEKEND_BLOCK_REASON)
     q="&".join([f"{k}={payload[k]}" for k in payload])
     sig=hmac.new(BINANCE_SECRET.encode(),q.encode(),hashlib.sha256).hexdigest()
     headers={"X-MBX-APIKEY":BINANCE_KEY}
@@ -11606,6 +11610,10 @@ def _duplicate_or_locked(sym, direction):
     return False
 
 def _can_direction(direction, kind=""):
+    from weekend_entry_pause import entry_paused, WEEKEND_BLOCK_REASON
+    if entry_paused():
+        log(f"[{WEEKEND_BLOCK_REASON}] new real entry blocked")
+        return False
     if not STATE.get("auto_trade_active", True): return False
     
     # Check strategy-specific limits for each strategy

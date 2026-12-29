@@ -12,6 +12,7 @@ from datetime import datetime
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from crash_equity_sizing import verified_budget_limit
 
 PARIS = ZoneInfo("Europe/Paris")
 D = Decimal
@@ -102,7 +103,11 @@ def read_crash_snapshot(root, now):
         if not 1 <= values[key] <= 50:
             raise PreflightBlocked("CRASH_LIMIT_INVALID")
     amount = _dec(settings.get("position_usdt"))
-    if not D("1") <= amount <= D("1000"):
+    try:
+        amount_limit = verified_budget_limit(amount, state.get("auto_position_sizing"))
+    except (ValueError, ArithmeticError):
+        raise PreflightBlocked("CRASH_AMOUNT_INVALID") from None
+    if not D("1") <= amount <= amount_limit:
         raise PreflightBlocked("CRASH_AMOUNT_INVALID")
     date = datetime.fromtimestamp(now, PARIS).date().isoformat()
     orders = list(state["orders"].values())
@@ -119,7 +124,7 @@ def read_crash_snapshot(root, now):
     if not isinstance(quarantined, dict):
         raise PreflightBlocked("CRASH_QUARANTINE_INVALID")
     values.update(crash_used=used, day=date, amount_usdt=amount,
-                  quarantined_symbols=list(quarantined))
+                  quarantined_symbols=list(quarantined), amount_limit=amount_limit)
     return values
 
 
@@ -149,7 +154,7 @@ def gate_shared_capacity(snapshot, cb2_orders, active_positions, opening_orders,
     return True
 
 
-def plan_ask_limit(symbol, ask_price, exchange_info, position_usdt, tp_pct="0.01"):
+def plan_ask_limit(symbol, ask_price, exchange_info, position_usdt, tp_pct="0.01", max_budget=1000):
     """Produce quote-time LIMIT BUY + expected TP. Do not submit an order."""
     if not isinstance(exchange_info, dict) or exchange_info.get("symbol") != symbol:
         raise PreflightBlocked("EXCHANGE_INFO_SYMBOL_MISMATCH")
@@ -157,7 +162,7 @@ def plan_ask_limit(symbol, ask_price, exchange_info, position_usdt, tp_pct="0.01
         raise PreflightBlocked("SYMBOL_NOT_TRADING")
     ask = _dec(ask_price)
     amount = _dec(position_usdt)
-    if ask <= 0 or not 1 <= amount <= 1000:
+    if ask <= 0 or not 1 <= amount <= D(str(max_budget)):
         raise PreflightBlocked("INVALID_ASK_OR_AMOUNT")
     if _dec(tp_pct) != D("0.01"):
         raise PreflightBlocked("TP_MUST_BE_ONE_PERCENT")
@@ -191,7 +196,7 @@ def make_read_only_proposal(item, now, crash_root, cb2_orders, active_symbols,
     snapshot = read_crash_snapshot(crash_root, now)
     gate_shared_capacity(snapshot, cb2_orders, active_symbols, pending_symbols, symbol)
     proposal = plan_ask_limit(symbol, ask_price, exchange_info,
-                              snapshot["amount_usdt"])
+                              snapshot["amount_usdt"], max_budget=snapshot["amount_limit"])
     proposal["daily_usage_before"] = snapshot["crash_used"] + sum(
         1 for order in cb2_orders if isinstance(order, dict)
         and order.get("day") == snapshot["day"]
