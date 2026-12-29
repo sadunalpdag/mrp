@@ -16337,7 +16337,7 @@ def _bybit25_notify(db, data, end):
             continue
         sym = row['symbol']
         old, new = row['from'], row['to']
-        if sym in known and {old,new} == {'BUY','SELL'} and known[sym]['side']==new:
+        if sym != 'USDEUSDT' and sym in known and {old,new} == {'BUY','SELL'} and known[sym]['side']==new:
             changes[sym] = (old,new)
     with db:
         db.execute('delete from delivered where bar < ?', (end-7*86400000,))
