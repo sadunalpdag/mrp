@@ -16113,6 +16113,12 @@ def main():
         _st_threading.Thread(target=_st_run, args=(DATA_DIR, log), daemon=True, name="st-paper").start()
     except Exception as exc:
         log(f"[ST PAPER] startup error {type(exc).__name__}")
+    try:
+        import btc_onchain_radar as _radar
+        if os.getenv("BTC_ONCHAIN_RADAR_ENABLED", "1") == "1":
+            threading.Thread(target=_radar.run, args=(DATA_DIR, log, _get_gspread_client, GOOGLE_SHEETS_ID), daemon=True, name="btc-onchain-radar").start()
+    except Exception as exc:
+        log("[BTC RADAR] startup error "+type(exc).__name__)
     _crash_bounce_worker()
 
 # SuperTrend STRATEGY adapted from © KivancOzbilgic
@@ -16303,6 +16309,12 @@ def _btc_higher_watch():
                     st = _btc_st_signal(bars,end,False,period)
                     ma = _btc_st_signal(bars,end,True,period)
                     cache[tf,end] = st[-1][2]
+                    if tf == "1h" and os.getenv("BTC_ONCHAIN_RADAR_ENABLED", "1") == "1":
+                        try:
+                            import btc_onchain_radar
+                            btc_onchain_radar.higher(end,st[-1][2])
+                        except Exception:
+                            pass
                     cache.pop((tf,end-2*period),None)
                     pending[tf] = (end,title,_btc_st_rows(st,ma))
                     break
@@ -16481,6 +16493,12 @@ def _btc_st_watch():
                         ma = _btc_st_signal(bars,boundary,True,bands=ma_bands)
                         _,old,side,price = st[-1]
                         _,before,now,_ = ma[-1]
+                        if os.getenv("BTC_ONCHAIN_RADAR_ENABLED", "1") == "1":
+                            try:
+                                import btc_onchain_radar
+                                btc_onchain_radar.offer(boundary,bars,side,now)
+                            except Exception:
+                                pass
                         import btc_flag_context
                         series = btc_flag_context.build(st,ma,bands,ma_bands)
                         btc_flag_context.publish(boundary, side, now, series, bars=bars)
