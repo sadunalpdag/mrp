@@ -17,10 +17,10 @@ BULL_REAL_TRADING_ENABLED = 0
 STRATEGY = "BULL_FLAG_15M_V1"
 BULL_1H_REAL_TRADING_ENABLED = 0
 BULL_1H_STRATEGY = "BULL_FLAG_1H_FORMING_V1"
-MORNING_STAR_REAL_TRADING_ENABLED = 1
+MORNING_STAR_REAL_TRADING_ENABLED = 0
 MORNING_STAR_STRATEGY = "MORNING_STAR_1H_V1"
 MORNING_STAR_15M_STRATEGY = "MORNING_STAR_15M_24H_V1"
-MORNING_STAR_15M_REAL_TRADING_ENABLED = 1
+MORNING_STAR_15M_REAL_TRADING_ENABLED = 0
 MORNING_STAR_15M_TR = timezone(timedelta(hours=3))
 BULL_BOUNCE_STRATEGY = "BULL_BOUNCE_LIVE_V1"
 BULL_BOUNCE_REAL_TRADING_ENABLED = True
@@ -253,6 +253,8 @@ def fraction(record, now):
     if isinstance(record,dict) and record.get("strategy")==BULL_BOUNCE_STRATEGY:
         return bounce_fraction(record,now)
     # The executor calls this again immediately before broker.buy.
+    if isinstance(record, dict) and record.get("strategy") in (MORNING_STAR_STRATEGY, MORNING_STAR_15M_STRATEGY) and not strategy_enabled(record):
+        return None
     if isinstance(record,dict) and record.get('strategy') == BYBIT25:
         tf = record.get('tf')
         if not isinstance(tf,str) or tf not in BYBIT25_RULES:
