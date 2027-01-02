@@ -1,4 +1,4 @@
-"""Independent paper-only 8/24/48/72h TP and adverse-excursion research.
+"""Independent paper-only 8/24/36/48/72h TP and adverse-excursion research.
 
 Existing strategy outcomes, detection, order routing and archives are untouched.
 Use closed 15m candles from the original venue; never substitute another venue.
@@ -11,14 +11,16 @@ from contextlib import closing
 from pathlib import Path
 from formation_paper_ohlcv import window as binance_window, STEP
 
-HOURS = (8, 24, 48, 72)
+HOURS = (8, 24, 36, 48, 72)
+# Append the new sheet columns so existing readers retain their original positions.
+SHEET_HOURS = (8, 24, 48, 72, 36)
 HOUR = 3600000
 DAY = 24 * HOUR
 TITLE = "SANAL_UZUN_TAKIP"
 HEADERS = ["Source", "ID", "Coin", "Pattern", "TF", "Direction", "Entry UTC ms",
            "Entry", "Target", "V2 selection", "BTC ST", "BTC STMA", "ETH ST", "ETH STMA",
            "Initial status", "Position", "First TP UTC ms"] + [
-               name for h in HOURS for name in (f"TP {h}h", f"MAE {h}h %")]
+               name for h in SHEET_HOURS for name in (f"TP {h}h", f"MAE {h}h %")]
 MAX_ATTEMPTS = 100
 FINAL = {"TP", "NO_TP"}
 
@@ -189,7 +191,7 @@ def rows(root,now,reader=binance_window):
             results={r["h"]:r for r in db.execute("SELECT * FROM results WHERE source=? AND id=?",(s["source"],s["id"]))}
             tp=next((results[h]["tp_ms"] for h in HOURS if h in results and results[h]["outcome"]=="TP"),"")
             vals=[s[k] for k in ("source","id","symbol","pattern","tf","side","entry_ms","entry","target","selection","btc_st","btc_ma","eth_st","eth_ma","status","position")]+[tp]
-            for h in HOURS:
+            for h in SHEET_HOURS:
                 r=results.get(h)
                 vals.extend([r["outcome"],r["mae"]] if r else ["PENDING",None])
             out.append(["" if v is None else v for v in vals])
